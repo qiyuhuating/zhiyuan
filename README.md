@@ -15,7 +15,7 @@
   <a href="#核心能力">核心能力</a> ·
   <a href="#架构">架构</a> ·
   <a href="#性能实测">性能实测</a> ·
-  <a href="README.reference.md">完整参考手册</a>
+  <a href="docs/README.reference.md">完整参考手册</a>
 </p>
 
 纸鸢源自 [Narcooo/inkos](https://github.com/Narcooo/inkos)，是保留原有创作能力、上游署名与 AGPL-3.0 许可证的独立维护版本。以 Pi Agent 为运行内核，面向长期创作和连续工具执行，重点改进上下文治理、历史恢复、内存占用与本地运行效率。
@@ -81,7 +81,7 @@ node ../packages/cli/dist/index.js export "山外有书" --format epub
 | `inkos interact --json --message "…"` | 外部智能体结构化调用 |
 | `inkos doctor` | 模型配置与 API 连通性诊断 |
 
-表中 `inkos` 指 CLI 命令；未全局安装时可替换为上述 Node 入口。短篇、封面、开放世界、模型路由、旧项目迁移及全部命令详见[完整参考手册](README.reference.md#快速开始)。
+表中 `inkos` 指 CLI 命令；未全局安装时可替换为上述 Node 入口。短篇、封面、开放世界、模型路由、旧项目迁移及全部命令详见[完整参考手册](docs/README.reference.md#快速开始)。
 
 ## 架构
 
@@ -116,7 +116,7 @@ flowchart TD
 
 ## 性能实测
 
-下表摘录自不同开发阶段的独立对照实验。测试环境为 Windows、Node.js 24.16、pnpm 9；基线、样本和复现命令见[完整性能记录](README.reference.md#fork-性能与写作质量实验)。
+下表摘录自不同开发阶段的独立对照实验。测试环境为 Windows、Node.js 24.16、pnpm 9；基线、样本和复现命令见[完整性能记录](docs/README.reference.md#fork-性能与写作质量实验)。
 
 | 场景 | 对照组 | 优化组 |
 | --- | ---: | ---: |
@@ -160,10 +160,11 @@ npx --yes pnpm@9 typecheck
 
 | 文档 | 内容 |
 | --- | --- |
-| [完整参考手册](README.reference.md) | 原有中文说明、安装与配置、截图、命令参考、全部性能实验、上游社区与赞助信息 |
-| [English](README.en.md) · [日本語](README.ja.md) | 保留的上游多语言文档 |
+| [完整参考手册](docs/README.reference.md) | 原有中文说明、安装与配置、截图、命令参考、全部性能实验、上游社区与赞助信息 |
+| [English](docs/README.en.md) · [日本語](docs/README.ja.md) | 保留的上游多语言文档 |
 | [架构设计](docs/harness-result-first-redesign.md) | 以真实执行结果为核心的 Harness 设计 |
-| [贡献指南](CONTRIBUTING.md) | 开发、测试与贡献规范 |
+| [贡献指南](docs/CONTRIBUTING.md) | 开发、测试与贡献规范 |
+| [更新日志](docs/CHANGELOG.md) · [English changelog](docs/CHANGELOG.en.md) | 保留的历史版本记录 |
 | [原始创作样本](benchmarks/chapter-001.md) | 外部 GPT 原创章节回放样本 |
 
 纸鸢由 [qiyuhuating](https://github.com/qiyuhuating) 独立维护。感谢 [InkOS 原项目及其贡献者](https://github.com/Narcooo/inkos/graphs/contributors) 与 [pi](https://github.com/badlogic/pi-mono) 提供的创作框架和 Agent 运行时。

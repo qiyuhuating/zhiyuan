@@ -1,6 +1,6 @@
 <p align="center">
-  <img src="assets/logo.svg" width="120" height="120" alt="InkOS Logo">
-  <img src="assets/inkos-text.svg" width="240" height="65" alt="InkOS">
+  <img src="../assets/logo.svg" width="120" height="120" alt="InkOS Logo">
+  <img src="../assets/inkos-text.svg" width="240" height="65" alt="InkOS">
 </p>
 
 <h1 align="center">Story Creation AI Agent<br><sub>面向长短篇小说、剧本剧作、互动影游、IP 内容与多语言翻译的创作智能体系统</sub></h1>
@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@actalk/inkos"><img src="https://img.shields.io/npm/v/@actalk/inkos.svg?color=cb3837&logo=npm" alt="npm version"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL%20v3-blue.svg" alt="License: AGPL-3.0"></a>
+  <a href="../LICENSE"><img src="https://img.shields.io/badge/License-AGPL%20v3-blue.svg" alt="License: AGPL-3.0"></a>
   <a href="https://github.com/Narcooo/inkos/stargazers"><img src="https://img.shields.io/github/stars/Narcooo/inkos?style=flat&logo=github&color=yellow" alt="GitHub stars"></a>
   <a href="https://www.npmjs.com/package/@actalk/inkos"><img src="https://img.shields.io/npm/dm/@actalk/inkos?color=cb3837&logo=npm&label=downloads" alt="npm downloads"></a>
   <a href="https://clawhub.ai/narcooo/inkos"><img src="https://img.shields.io/badge/🦞%20ClawHub-Skill-FF6B35?labelColor=1a1a1a" alt="ClawHub Skill"></a>
@@ -44,7 +44,7 @@ InkOS 是一个面向故事创作与多语言翻译的 AI Agent 系统：长篇�
 感谢 Kimi 赞助本项目！Kimi K3 是 Moonshot AI 迄今能力最强的模型，也是全球首个开源 3T 级模型，拥有原生视觉能力与 100 万 Token 上下文。搭配 InkOS，K3 可以参与长短篇小说、剧本、互动影游与多语言内容的规划、写作、审稿和修订；InkOS 则持续管理角色、设定、伏笔与故事状态，让长篇创作更连贯、更可控。
 
 <p align="center">
-  <a href="https://kkaiapi.com/?utm_source=inkos&utm_medium=repo&utm_campaign=kk-models-readme&utm_content=zh-screenshot"><img src="assets/kkaiapi-home-promotion.jpg" width="840" alt="kkaiapi 首页"></a>
+  <a href="https://kkaiapi.com/?utm_source=inkos&utm_medium=repo&utm_campaign=kk-models-readme&utm_content=zh-screenshot"><img src="../assets/kkaiapi-home-promotion.jpg" width="840" alt="kkaiapi 首页"></a>
 </p>
 
 **[kkaiapi](https://kkaiapi.com/?utm_source=inkos&utm_medium=repo&utm_campaign=kk-models-readme&utm_content=zh-brand)｜一个 Key 调模型，一个 MCP 接数据与工具。**<br>
@@ -77,8 +77,8 @@ InkOS 2.0 把“Chat Agent 调工具”和“各类作品管线”收敛成一�
 - **模型与工作台补齐**：新增 LM Studio 本地服务，动态模型目录和外部母本导入可持久化；Studio 支持自定义封面 Base URL、宽屏章节预览和安全章节重写。
 
 <p align="center">
-  <img src="assets/interactive-film-e2e.png" width="440" alt="InkOS 互动影游剧情树实测截图">
-  <img src="assets/studio-play-1-5.png" width="440" alt="InkOS Play Studio 开放世界界面">
+  <img src="../assets/interactive-film-e2e.png" width="440" alt="InkOS 互动影游剧情树实测截图">
+  <img src="../assets/studio-play-1-5.png" width="440" alt="InkOS Play Studio 开放世界界面">
 </p>
 
 ### 主要创作形态
@@ -101,7 +101,7 @@ InkOS 2.0 把“Chat Agent 调工具”和“各类作品管线”收敛成一�
 > 欢迎加群反馈问题、提出需求，也欢迎关注项目动态 — 我们的目标是做最强的基于小说的内容生态创作 AI Agent。
 
 <p align="center">
-  <img src="assets/wechat-group-v23.jpg" width="300" alt="微信交流群">
+  <img src="../assets/wechat-group-v23.jpg" width="300" alt="微信交流群">
 </p>
 
 ## 快速开始
@@ -429,13 +429,13 @@ Play 维护一个可持续推进的世界状态：角色、地点、物品、证
 InkOS 以 pi-agent harness 作为统一认知与工具调用内核：Agent 理解用户意图并产生结构化 action，宿主执行确定性工具、确认权限、管理状态并以真实文件和 tool result 判定完成。长篇、短篇、剧本、分镜、互动影游、Play 和翻译复用这套架构，但保留各自的专业 Skill、状态模型与生产步骤。
 
 <p align="center">
-  <img src="assets/arch-system.svg" width="900" alt="InkOS 整体系统架构">
+  <img src="../assets/arch-system.svg" width="900" alt="InkOS 整体系统架构">
 </p>
 
 长篇每一章按“语义工作集 → 规划 → 写作 → 状态投影 → observation → 原子提交”运行；修订是独立 Action：
 
 <p align="center">
-  <img src="assets/arch-pipeline.svg" width="900" alt="InkOS 章节生产管线">
+  <img src="../assets/arch-pipeline.svg" width="900" alt="InkOS 章节生产管线">
 </p>
 
 
@@ -470,7 +470,7 @@ InkOS 以 pi-agent harness 作为统一认知与工具调用内核：Agent 理�
 Settler 通过 typed tool 输出完整增量 delta，代码层做 immutable apply 和结构校验。Markdown 只是人类可读投影；检索时从 canonical JSON 重建索引，再由 LLM 对 BM25 候选做语义选择。
 
 <p align="center">
-  <img src="assets/arch-memory.svg" width="900" alt="InkOS 长期记忆与状态">
+  <img src="../assets/arch-memory.svg" width="900" alt="InkOS 长期记忆与状态">
 </p>
 
 ### 控制面与运行时产物
@@ -530,27 +530,27 @@ Studio 里的「开放世界」和「分支互动」是交互式创作入口。�
 ## Studio 实测截图与生成结果
 
 <p align="center">
-  <img src="assets/studio-dashboard.png" width="760" alt="InkOS Studio 开始创作入口">
+  <img src="../assets/studio-dashboard.png" width="760" alt="InkOS Studio 开始创作入口">
 </p>
 
 <p align="center">
   <strong>InkOS Short 手机封面</strong><br>
-  <img src="assets/inkos-short-demo-cover.png" width="260" alt="短篇封面">
+  <img src="../assets/inkos-short-demo-cover.png" width="260" alt="短篇封面">
 </p>
 
 <p align="center">
   <strong>InkOS Play 恋爱互动</strong><br>
-  <img src="assets/play-openworld-romance.png" width="560" alt="恋爱互动">
+  <img src="../assets/play-openworld-romance.png" width="560" alt="恋爱互动">
 </p>
 
 <p align="center">
   <strong>InkOS Play 侦探互动</strong><br>
-  <img src="assets/play-openworld-detective.png" width="560" alt="侦探互动">
+  <img src="../assets/play-openworld-detective.png" width="560" alt="侦探互动">
 </p>
 
 <p align="center">
   <strong>InkOS Play 物品配图</strong><br>
-  <img src="assets/play-item-warcraft.png" width="560" alt="物品配图">
+  <img src="../assets/play-item-warcraft.png" width="560" alt="物品配图">
 </p>
 
 第一张是当前 Studio 的本地实测截图。后面四张来自 InkOS Short 和 InkOS Play 的真实本地生成结果：短篇封面用于手机端缩略图点击，Play 图用于展示开放世界、侦探证据、互动场景和物品视觉能力。
@@ -647,7 +647,7 @@ inkos config show-models
 
 ### 本地对照实验
 
-基线为上游 commit `53adac4e974b54dafda975edc4edd07cad364c18`。Windows、Node.js 24.16.0、pnpm 9，使用相同的 [外部 GPT 原创章节](benchmarks/chapter-001.md)（874 个非空白字符）。以下为开发期间实测中位数：
+基线为上游 commit `53adac4e974b54dafda975edc4edd07cad364c18`。Windows、Node.js 24.16.0、pnpm 9，使用相同的 [外部 GPT 原创章节](../benchmarks/chapter-001.md)（874 个非空白字符）。以下为开发期间实测中位数：
 
 | 指标 | v1 | v2 | 变化 |
 | --- | ---: | ---: | ---: |
@@ -954,4 +954,4 @@ InkOS 的 agent 运行时构建在 [pi](https://github.com/badlogic/pi-mono)（`
 
 ## 许可证
 
-[AGPL-3.0](LICENSE)
+[AGPL-3.0](../LICENSE)

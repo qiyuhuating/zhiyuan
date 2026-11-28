@@ -1,20 +1,20 @@
 <p align="center">
-  <img src="assets/logo.svg" width="120" height="120" alt="InkOS Logo">
-  <img src="assets/inkos-text.svg" width="240" height="65" alt="InkOS">
+  <img src="../assets/logo.svg" width="120" height="120" alt="InkOS Logo">
+  <img src="../assets/inkos-text.svg" width="240" height="65" alt="InkOS">
 </p>
 
 <h1 align="center">Story Creation AI Agent<br><sub>Creation system for long-form and short fiction, scripts, interactive film/games, IP content, and multilingual translation</sub></h1>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@actalk/inkos"><img src="https://img.shields.io/npm/v/@actalk/inkos.svg?color=cb3837&logo=npm" alt="npm version"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL%20v3-blue.svg" alt="License: AGPL-3.0"></a>
+  <a href="../LICENSE"><img src="https://img.shields.io/badge/License-AGPL%20v3-blue.svg" alt="License: AGPL-3.0"></a>
   <a href="https://github.com/Narcooo/inkos/stargazers"><img src="https://img.shields.io/github/stars/Narcooo/inkos?style=flat&logo=github&color=yellow" alt="GitHub stars"></a>
   <a href="https://www.npmjs.com/package/@actalk/inkos"><img src="https://img.shields.io/npm/dm/@actalk/inkos?color=cb3837&logo=npm&label=downloads" alt="npm downloads"></a>
   <a href="https://clawhub.ai/narcooo/inkos"><img src="https://img.shields.io/badge/🦞%20ClawHub-Skill-FF6B35?labelColor=1a1a1a" alt="ClawHub Skill"></a>
 </p>
 
 <p align="center">
-  <a href="README.md">中文</a> | English | <a href="README.ja.md">日本語</a>
+  <a href="../README.md">中文</a> | English | <a href="README.ja.md">日本語</a>
 </p>
 
 ---
@@ -35,7 +35,7 @@ InkOS is an AI Agent system for story creation and multilingual translation: lon
 Thanks to Kimi for sponsoring this project! Kimi K3 is Moonshot AI's most capable model and the world's first open 3T-class model, featuring native vision and a 1-million-token context window. With InkOS, K3 can assist with planning, drafting, reviewing, and revising novels, scripts, interactive stories, and multilingual content, while InkOS manages characters, worldbuilding, plot threads, and persistent story state to keep long-form creation coherent and controllable.
 
 <p align="center">
-  <a href="https://kkaiapi.com/?utm_source=inkos&utm_medium=repo&utm_campaign=kk-models-readme&utm_content=en-screenshot"><img src="assets/kkaiapi-home-promotion.jpg" width="840" alt="kkaiapi homepage"></a>
+  <a href="https://kkaiapi.com/?utm_source=inkos&utm_medium=repo&utm_campaign=kk-models-readme&utm_content=en-screenshot"><img src="../assets/kkaiapi-home-promotion.jpg" width="840" alt="kkaiapi homepage"></a>
 </p>
 
 **[kkaiapi](https://kkaiapi.com/?utm_source=inkos&utm_medium=repo&utm_campaign=kk-models-readme&utm_content=en-brand) | One API key for models. One MCP connection for data and tools.**<br>
@@ -61,16 +61,16 @@ InkOS 2.0 converges the Chat Agent and every production workflow on one pi-agent
 - **Models and workbench**: LM Studio support, persistent dynamic model catalogs and external canon imports, custom cover Base URLs, wider chapter previews, and a safe chapter rewrite workspace.
 
 <p align="center">
-  <img src="assets/interactive-film-e2e.png" width="900" alt="InkOS interactive-film story graph E2E screenshot">
+  <img src="../assets/interactive-film-e2e.png" width="900" alt="InkOS interactive-film story graph E2E screenshot">
 </p>
 
 ### Core Creation Modes
 
 <p align="center">
-  <img src="assets/inkos-short-demo-cover.png" width="210" alt="InkOS Short cover example">
-  <img src="assets/play-openworld-warcraft.png" width="210" alt="InkOS Play fantasy open-world example">
-  <img src="assets/play-openworld-romance.png" width="210" alt="InkOS Play romance example">
-  <img src="assets/play-openworld-detective.png" width="210" alt="InkOS Play detective example">
+  <img src="../assets/inkos-short-demo-cover.png" width="210" alt="InkOS Short cover example">
+  <img src="../assets/play-openworld-warcraft.png" width="210" alt="InkOS Play fantasy open-world example">
+  <img src="../assets/play-openworld-romance.png" width="210" alt="InkOS Play romance example">
+  <img src="../assets/play-openworld-detective.png" width="210" alt="InkOS Play detective example">
 </p>
 
 **Long-form novels** — create from a brief, generate foundations, chapter intent, context packages, prose, review, revision, and state settlement. Context is governed with protected / compressible layers so long books remain steerable.
@@ -88,7 +88,7 @@ InkOS 2.0 converges the Chat Agent and every production workflow on one pi-agent
 **Agent Skills and research** — add standard `SKILL.md` packages under `.agents/skills/` or another AgentSkills directory, force them with `@skill-id`, or ask for web research to generate a sourced Markdown report.
 
 <p align="center">
-  <img src="assets/play-item-warcraft.png" width="420" alt="InkOS Play item image example">
+  <img src="../assets/play-item-warcraft.png" width="420" alt="InkOS Play item image example">
 </p>
 
 **Native English creation is supported** — set `--lang en`; professional methodology comes from the active Skill rather than hard-coded genre scoring rules.
@@ -302,9 +302,9 @@ The cover tool writes `covers/<title>/cover-prompt.md` and `covers/<title>/cover
 After generation, you can keep editing the cover prompt through chat, for example: "move the character closer, make the title text bigger, and give her a colder smile." InkOS will pass the revised direction as `coverPrompt`, rewrite `cover-prompt.md`, and regenerate the cover without rewriting the story.
 
 <p align="center">
-  <img src="assets/inkos-short-demo-cover.png" width="260" alt="InkOS Short cover example">
-  <img src="assets/play-openworld-warcraft.png" width="260" alt="InkOS Play open-world example">
-  <img src="assets/play-openworld-detective.png" width="260" alt="InkOS Play detective example">
+  <img src="../assets/inkos-short-demo-cover.png" width="260" alt="InkOS Short cover example">
+  <img src="../assets/play-openworld-warcraft.png" width="260" alt="InkOS Play open-world example">
+  <img src="../assets/play-openworld-detective.png" width="260" alt="InkOS Play detective example">
 </p>
 
 ### Launch an Open World or Branching Story
@@ -415,13 +415,13 @@ Model output limits are managed by provider model cards in the provider bank. Re
 InkOS uses a pi-agent harness as its shared reasoning and tool-call kernel. The Agent interprets user intent and emits typed actions; the host executes deterministic tools, enforces confirmation and permissions, manages state, and derives completion from real files and tool results. Long fiction, short fiction, scripts, storyboards, interactive film, Play, and translation share this architecture while retaining dedicated Skills, state models, and production steps.
 
 <p align="center">
-  <img src="assets/arch-system.svg" width="900" alt="System architecture">
+  <img src="../assets/arch-system.svg" width="900" alt="System architecture">
 </p>
 
 Long-form chapters are produced by multiple agents in sequence:
 
 <p align="center">
-  <img src="assets/arch-pipeline.svg" width="900" alt="Chapter pipeline">
+  <img src="../assets/arch-pipeline.svg" width="900" alt="Chapter pipeline">
 </p>
 
 | Agent | Responsibility |
@@ -453,7 +453,7 @@ The Continuity Auditor checks drafts against this state. If a character "remembe
 Settler submits a complete incremental delta through a typed tool. The host applies and validates it immutably; Markdown remains a readable projection. Retrieval indexes are rebuilt from canonical JSON, then LLM semantic selection is applied to BM25 candidates.
 
 <p align="center">
-  <img src="assets/arch-memory.svg" width="900" alt="Memory and state">
+  <img src="../assets/arch-memory.svg" width="900" alt="Memory and state">
 </p>
 
 ### Control Surface and Runtime Artifacts
@@ -515,14 +515,14 @@ Studio's **Open World** and **Branching Interactive** entries launch interactive
 ## Studio Screenshots and Run Outputs
 
 <p align="center">
-  <img src="assets/studio-dashboard.png" width="760" alt="InkOS Studio creation entry screenshot">
+  <img src="../assets/studio-dashboard.png" width="760" alt="InkOS Studio creation entry screenshot">
 </p>
 
 <p align="center">
-  <img src="assets/inkos-short-demo-cover.png" width="230" alt="Short-fiction cover output">
-  <img src="assets/play-openworld-romance.png" width="230" alt="Romance interactive-world output">
-  <img src="assets/play-openworld-detective.png" width="230" alt="Detective interactive-world output">
-  <img src="assets/play-item-warcraft.png" width="230" alt="Interactive-world item image output">
+  <img src="../assets/inkos-short-demo-cover.png" width="230" alt="Short-fiction cover output">
+  <img src="../assets/play-openworld-romance.png" width="230" alt="Romance interactive-world output">
+  <img src="../assets/play-openworld-detective.png" width="230" alt="Detective interactive-world output">
+  <img src="../assets/play-item-warcraft.png" width="230" alt="Interactive-world item image output">
 </p>
 
 The first image is a local Studio screenshot. The other images are real local outputs from InkOS Short and InkOS Play: mobile-first short-fiction covers, open-world scenes, detective evidence visuals, and item imagery.
@@ -633,4 +633,4 @@ InkOS's agent runtime is built on [pi](https://github.com/badlogic/pi-mono) (`@m
 
 ## License
 
-[AGPL-3.0](LICENSE)
+[AGPL-3.0](../LICENSE)

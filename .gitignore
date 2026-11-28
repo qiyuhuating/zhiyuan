@@ -15,6 +15,12 @@ test-project/
 .worktrees/
 docs/*
 !docs/harness-result-first-redesign.md
+!docs/CHANGELOG.md
+!docs/CHANGELOG.en.md
+!docs/CONTRIBUTING.md
+!docs/README.en.md
+!docs/README.ja.md
+!docs/README.reference.md
 novel-to-comic-research.docx
 .pnpm-store/
 tmp/

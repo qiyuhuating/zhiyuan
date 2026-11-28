@@ -1,13 +1,13 @@
 <p align="center">
-  <img src="assets/logo.svg" width="120" height="120" alt="InkOS Logo">
-  <img src="assets/inkos-text.svg" width="240" height="65" alt="InkOS">
+  <img src="../assets/logo.svg" width="120" height="120" alt="InkOS Logo">
+  <img src="../assets/inkos-text.svg" width="240" height="65" alt="InkOS">
 </p>
 
 <h1 align="center">Story Creation AI Agent<br><sub>長編・短編小説、脚本、インタラクティブ影遊、IP コンテンツ、多言語翻訳のための創作 AI Agent システム</sub></h1>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@actalk/inkos"><img src="https://img.shields.io/npm/v/@actalk/inkos.svg?color=cb3837&logo=npm" alt="npm version"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL%20v3-blue.svg" alt="License: AGPL-3.0"></a>
+  <a href="../LICENSE"><img src="https://img.shields.io/badge/License-AGPL%20v3-blue.svg" alt="License: AGPL-3.0"></a>
   <a href="https://github.com/Narcooo/inkos/stargazers"><img src="https://img.shields.io/github/stars/Narcooo/inkos?style=flat&logo=github&color=yellow" alt="GitHub stars"></a>
   <a href="https://www.npmjs.com/package/@actalk/inkos"><img src="https://img.shields.io/npm/dm/@actalk/inkos?color=cb3837&logo=npm&label=downloads" alt="npm downloads"></a>
   <a href="https://clawhub.ai/narcooo/inkos"><img src="https://img.shields.io/badge/🦞%20ClawHub-Skill-FF6B35?labelColor=1a1a1a" alt="ClawHub Skill"></a>
@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://kkaiapi.com/?utm_source=inkos&utm_medium=repo&utm_campaign=kk-models-readme&utm_content=ja-screenshot"><img src="assets/kkaiapi-home-promotion.jpg" width="840" alt="kkaiapi ホームページ"></a>
+  <a href="https://kkaiapi.com/?utm_source=inkos&utm_medium=repo&utm_campaign=kk-models-readme&utm_content=ja-screenshot"><img src="../assets/kkaiapi-home-promotion.jpg" width="840" alt="kkaiapi ホームページ"></a>
 </p>
 
 **[kkaiapi](https://kkaiapi.com/?utm_source=inkos&utm_medium=repo&utm_campaign=kk-models-readme&utm_content=ja-brand)｜APIキー1つでモデルを、MCP接続1つでデータとツールを利用。**<br>
@@ -29,7 +29,7 @@ Claude、GPT、Gemini、DeepSeek などを InkOS の執筆・レビュー・表�
 [モデルと料金 →](https://kkaiapi.com/models?utm_source=inkos&utm_medium=repo&utm_campaign=kk-models-readme&utm_content=ja-models) · [InkOS 接続ガイド →](https://kkaiapi.com/docs/inkos?utm_source=inkos&utm_medium=repo&utm_campaign=kk-models-readme&utm_content=ja-guide) · [MCP 接続 →](https://kkaiapi.com/api/information/skill?utm_source=inkos&utm_medium=repo&utm_campaign=kk-models-readme&utm_content=ja-mcp)
 
 <p align="center">
-  <a href="README.md">中文</a> | <a href="README.en.md">English</a> | 日本語
+  <a href="../README.md">中文</a> | <a href="README.en.md">English</a> | 日本語
 </p>
 
 ---
@@ -55,16 +55,16 @@ InkOS 2.0 は、Chat Agent と各作品パイプラインを一つの pi-agent �
 - **モデルとワークベンチ**：LM Studio、永続化される動的モデル一覧と外部母本、カスタム表紙 Base URL、広い章プレビュー、安全な章リライトワークスペースに対応します。
 
 <p align="center">
-  <img src="assets/interactive-film-e2e.png" width="900" alt="InkOS インタラクティブ影遊ストーリーグラフ E2E スクリーンショット">
+  <img src="../assets/interactive-film-e2e.png" width="900" alt="InkOS インタラクティブ影遊ストーリーグラフ E2E スクリーンショット">
 </p>
 
 ### 主な創作形式
 
 <p align="center">
-  <img src="assets/inkos-short-demo-cover.png" width="210" alt="InkOS Short 表紙例">
-  <img src="assets/play-openworld-warcraft.png" width="210" alt="InkOS Play ファンタジー開放世界例">
-  <img src="assets/play-openworld-romance.png" width="210" alt="InkOS Play 恋愛例">
-  <img src="assets/play-openworld-detective.png" width="210" alt="InkOS Play 探偵例">
+  <img src="../assets/inkos-short-demo-cover.png" width="210" alt="InkOS Short 表紙例">
+  <img src="../assets/play-openworld-warcraft.png" width="210" alt="InkOS Play ファンタジー開放世界例">
+  <img src="../assets/play-openworld-romance.png" width="210" alt="InkOS Play 恋愛例">
+  <img src="../assets/play-openworld-detective.png" width="210" alt="InkOS Play 探偵例">
 </p>
 
 **長編小説** — ブリーフから書籍を作成し、基礎設定、章の意図、コンテキスト、本文、レビュー、修正、状態更新まで管理します。長編でも制御を失わないように、コンテキストは protected / compressible に分けて扱います。
@@ -82,7 +82,7 @@ InkOS 2.0 は、Chat Agent と各作品パイプラインを一つの pi-agent �
 **Agent Skills とリサーチ** — `.agents/skills/`、標準 AgentSkills / OpenClaw ディレクトリ、または Studio のフォルダー導入から標準 `SKILL.md` を追加できます。Chat Agent は意図に応じて利用し、`@skill-id` で強制使用もできます。外部 skill のスクリプトは自動実行しません。外部事実が必要な場合は出典付き Markdown リサーチレポートを生成できます。
 
 <p align="center">
-  <img src="assets/play-item-warcraft.png" width="420" alt="InkOS Play アイテム画像例">
+  <img src="../assets/play-item-warcraft.png" width="420" alt="InkOS Play アイテム画像例">
 </p>
 
 **英語ネイティブ小説執筆に対応！** — 10種類の英語ジャンルプロファイルを内蔵し、専用のペーシングルール、疲労語リスト、監査ディメンションを搭載。`--lang en` を設定するだけですぐに始められます。
@@ -246,9 +246,9 @@ inkos short run \
 生成後もチャットで表紙プロンプトを調整できます。例：「人物をもっと近く、タイトル文字を大きく、冷たい笑みにして」。InkOS は新しい指示を `coverPrompt` として渡し、`cover-prompt.md` を更新して表紙を再生成します。本文を書き直す必要はありません。
 
 <p align="center">
-  <img src="assets/inkos-short-demo-cover.png" width="260" alt="InkOS Short 表紙例">
-  <img src="assets/play-openworld-warcraft.png" width="260" alt="InkOS Play 開放世界例">
-  <img src="assets/play-openworld-detective.png" width="260" alt="InkOS Play 探偵例">
+  <img src="../assets/inkos-short-demo-cover.png" width="260" alt="InkOS Short 表紙例">
+  <img src="../assets/play-openworld-warcraft.png" width="260" alt="InkOS Play 開放世界例">
+  <img src="../assets/play-openworld-detective.png" width="260" alt="InkOS Play 探偵例">
 </p>
 
 ### 開放世界 / 分岐型インタラクションを始める
@@ -363,13 +363,13 @@ OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、カスタム�
 InkOS は pi-agent harness を共通の推論・ツール呼び出しカーネルとして使用します。Agent がユーザー意図を解釈して型付き action を生成し、host が決定論的ツールの実行、確認と権限、状態管理、実ファイルと tool result による完了判定を担当します。長編、短編、脚本、絵コンテ、インタラクティブ影遊、Play、翻訳はこの構造を共有しつつ、専用 Skill、状態モデル、制作工程を保持します。
 
 <p align="center">
-  <img src="assets/arch-system.svg" width="900" alt="システム構成">
+  <img src="../assets/arch-system.svg" width="900" alt="システム構成">
 </p>
 
 長編の各章は複数のエージェントが順次処理します：
 
 <p align="center">
-  <img src="assets/arch-pipeline.svg" width="900" alt="章生産パイプライン">
+  <img src="../assets/arch-pipeline.svg" width="900" alt="章生産パイプライン">
 </p>
 
 | エージェント | 担当 |
@@ -401,7 +401,7 @@ InkOS は pi-agent harness を共通の推論・ツール呼び出しカーネ�
 Settler は typed tool で完全な増分 delta を提出し、Host がイミュータブルに適用・検証します。検索インデックスは正規 JSON から再構築され、BM25 候補に LLM の意味選択を適用します。
 
 <p align="center">
-  <img src="assets/arch-memory.svg" width="900" alt="長期記憶と状態">
+  <img src="../assets/arch-memory.svg" width="900" alt="長期記憶と状態">
 </p>
 
 ### コントロールサーフェスとランタイムアーティファクト
@@ -461,14 +461,14 @@ Studio の **Open World** と **Branching Interactive** は、先に書籍を作
 ## Studio スクリーンショットと実行結果
 
 <p align="center">
-  <img src="assets/studio-dashboard.png" width="760" alt="InkOS Studio 創作入口スクリーンショット">
+  <img src="../assets/studio-dashboard.png" width="760" alt="InkOS Studio 創作入口スクリーンショット">
 </p>
 
 <p align="center">
-  <img src="assets/inkos-short-demo-cover.png" width="230" alt="短編表紙の出力例">
-  <img src="assets/play-openworld-romance.png" width="230" alt="恋愛インタラクティブ世界の出力例">
-  <img src="assets/play-openworld-detective.png" width="230" alt="探偵インタラクティブ世界の出力例">
-  <img src="assets/play-item-warcraft.png" width="230" alt="インタラクティブ世界のアイテム画像出力例">
+  <img src="../assets/inkos-short-demo-cover.png" width="230" alt="短編表紙の出力例">
+  <img src="../assets/play-openworld-romance.png" width="230" alt="恋愛インタラクティブ世界の出力例">
+  <img src="../assets/play-openworld-detective.png" width="230" alt="探偵インタラクティブ世界の出力例">
+  <img src="../assets/play-item-warcraft.png" width="230" alt="インタラクティブ世界のアイテム画像出力例">
 </p>
 
 最初の画像はローカル Studio のスクリーンショットです。ほかの画像は InkOS Short と InkOS Play のローカル実行で生成された実例で、短編表紙、開放世界シーン、探偵証拠ビジュアル、アイテム画像を示します。
@@ -560,4 +560,4 @@ InkOS のエージェントランタイムは Mario Zechner 氏の [pi](https://
 
 ## ライセンス
 
-[AGPL-3.0](LICENSE)
+[AGPL-3.0](../LICENSE)
