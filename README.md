@@ -165,6 +165,7 @@ npx --yes pnpm@9 typecheck
 | [架构设计](docs/harness-result-first-redesign.md) | 以真实执行结果为核心的 Harness 设计 |
 | [贡献指南](docs/CONTRIBUTING.md) | 开发、测试与贡献规范 |
 | [更新日志](docs/CHANGELOG.md) · [English changelog](docs/CHANGELOG.en.md) | 保留的历史版本记录 |
+| [环境变量示例](config/.env.example) · [TypeScript 基础配置](config/tsconfig.base.json) | CLI 环境配置模板与共享编译选项 |
 | [原始创作样本](benchmarks/chapter-001.md) | 外部 GPT 原创章节回放样本 |
 
 纸鸢由 [qiyuhuating](https://github.com/qiyuhuating) 独立维护。感谢 [InkOS 原项目及其贡献者](https://github.com/Narcooo/inkos/graphs/contributors) 与 [pi](https://github.com/badlogic/pi-mono) 提供的创作框架和 Agent 运行时。
