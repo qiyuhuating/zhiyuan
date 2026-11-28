@@ -1,0 +1,298 @@
+import { basename, extname, join, relative } from "node:path";
+import { decodeDocumentText, extractPdfDocument, readLimitedDocument, readLimitedResponse } from "../utils/document-input.js";
+import { z } from "zod";
+import { safeChildPath } from "../utils/path-safety.js";
+import { toPosixPath } from "../utils/posix-path.js";
+import { commitAtomicFileSet } from "../utils/atomic-file-set.js";
+
+export type MaterialPurpose = string;
+export type MaterialSourceKind = "url" | "file";
+export type MaterialKind = "webpage" | "pdf" | "text" | "docx" | "xlsx";
+
+export interface IngestMaterialInput {
+  readonly sourceKind: MaterialSourceKind;
+  readonly url?: string;
+  readonly filePath?: string;
+  readonly filename?: string;
+  readonly mimeType?: string;
+  readonly title?: string;
+  readonly purpose?: MaterialPurpose;
+}
+
+export const MaterialAssetSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  kind: z.enum(["webpage", "pdf", "text", "docx", "xlsx"]),
+  purpose: z.string().trim().min(1),
+  source: z.string().min(1),
+  mimeType: z.string().min(1),
+  markdownPath: z.string().min(1),
+  manifestPath: z.string().min(1),
+  charCount: z.number().int().nonnegative(),
+  totalPages: z.number().int().positive().optional(),
+}).strict();
+
+export type MaterialAsset = z.infer<typeof MaterialAssetSchema>;
+
+export interface IngestMaterialDeps {
+  readonly fetch?: typeof fetch;
+  readonly now?: () => Date;
+}
+
+const MAX_SOURCE_BYTES = 18 * 1024 * 1024;
+const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+export async function ingestMaterial(
+  projectRoot: string,
+  input: IngestMaterialInput,
+  deps: IngestMaterialDeps = {},
+): Promise<MaterialAsset> {
+  const now = deps.now?.() ?? new Date();
+  const purpose = input.purpose ?? "reference";
+  const source = await readMaterialSource(projectRoot, input, deps);
+  const title = input.title?.trim() || source.title || titleFromSource(input) || "material";
+  const id = `${now.toISOString().replace(/[:.]/g, "-")}-${slug(title)}`;
+  const materialsDir = join(projectRoot, ".inkos", "materials");
+
+  const markdown = renderMaterialMarkdown({
+    title,
+    kind: source.kind,
+    purpose,
+    source: source.source,
+    mimeType: source.mimeType,
+    totalPages: source.totalPages,
+    text: source.text,
+  });
+  const markdownPathAbs = join(materialsDir, `${id}.md`);
+  const manifestPathAbs = join(materialsDir, `${id}.json`);
+  const asset = MaterialAssetSchema.parse({
+    id,
+    title,
+    kind: source.kind,
+    purpose,
+    source: source.source,
+    mimeType: source.mimeType,
+    markdownPath: toPosixPath(relative(projectRoot, markdownPathAbs)),
+    manifestPath: toPosixPath(relative(projectRoot, manifestPathAbs)),
+    charCount: source.text.length,
+    ...(source.totalPages !== undefined ? { totalPages: source.totalPages } : {}),
+  });
+  await commitAtomicFileSet({
+    rootDir: projectRoot,
+    writes: [
+      { relativePath: asset.markdownPath, content: markdown },
+      { relativePath: asset.manifestPath, content: `${JSON.stringify(asset, null, 2)}\n` },
+    ],
+  });
+  return asset;
+}
+
+interface MaterialSource {
+  readonly kind: MaterialKind;
+  readonly source: string;
+  readonly title?: string;
+  readonly mimeType: string;
+  readonly text: string;
+  readonly totalPages?: number;
+}
+
+async function readMaterialSource(
+  projectRoot: string,
+  input: IngestMaterialInput,
+  deps: IngestMaterialDeps,
+): Promise<MaterialSource> {
+  if (input.sourceKind === "url") {
+    if (!input.url) throw new Error("ingest_material.url is required for URL sources.");
+    return readUrlMaterial(input.url, deps.fetch ?? fetch);
+  }
+  if (!input.filePath) throw new Error("ingest_material.filePath is required for file sources.");
+  const safePath = safeChildPath(projectRoot, input.filePath);
+  const buffer = await readLimitedDocument(safePath, MAX_SOURCE_BYTES);
+  const filename = input.filename || basename(safePath);
+  const mimeType = input.mimeType || mimeFromFilename(filename);
+  return extractBufferMaterial(buffer, {
+    source: toPosixPath(relative(projectRoot, safePath)),
+    filename,
+    mimeType,
+  });
+}
+
+async function readUrlMaterial(url: string, fetchImpl: typeof fetch): Promise<MaterialSource> {
+  const parsed = new URL(url);
+  if (!["http:", "https:"].includes(parsed.protocol)) {
+    throw new Error(`Unsupported URL protocol: ${parsed.protocol}`);
+  }
+  const response = await fetchImpl(url, {
+    headers: {
+      "User-Agent": "InkOS/1.6 material-ingestion",
+      "Accept": "text/html, text/plain, application/json, application/pdf, */*",
+    },
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) {
+    throw new Error(`Fetch failed: ${response.status} ${response.statusText}`);
+  }
+  const mimeType = response.headers.get("content-type")?.split(";")[0]?.trim() || mimeFromFilename(parsed.pathname);
+  const buffer = await readLimitedResponse(response, MAX_SOURCE_BYTES);
+  return extractBufferMaterial(buffer, {
+    source: url,
+    filename: basename(parsed.pathname) || parsed.hostname,
+    mimeType,
+  });
+}
+
+async function extractBufferMaterial(
+  buffer: Buffer,
+  meta: { readonly source: string; readonly filename: string; readonly mimeType: string },
+): Promise<MaterialSource> {
+  const mimeType = meta.mimeType || mimeFromFilename(meta.filename);
+  if (isPdf(meta.filename, mimeType)) {
+    const extracted = await extractPdfDocument(buffer);
+    const text = normalizeText(extracted.text);
+    if (!text) throw new Error("PDF text extraction returned no text. Scanned PDFs require OCR and are not supported yet.");
+    return {
+      kind: "pdf",
+      source: meta.source,
+      title: stripExtension(meta.filename),
+      mimeType: "application/pdf",
+      text,
+      totalPages: extracted.totalPages,
+    };
+  }
+  const ext = extname(meta.filename).toLowerCase();
+  const officeKind = ext === ".docx" || mimeType === DOCX_MIME ? "docx" : ext === ".xlsx" || mimeType === XLSX_MIME ? "xlsx" : undefined;
+  if (officeKind) {
+    const { extractDocx, extractXlsx } = await import("../utils/office-document.js");
+    const text = await (officeKind === "docx" ? extractDocx : extractXlsx)(buffer);
+    if (!text.trim()) throw new Error("Office document contains no readable text.");
+    return { kind: officeKind, source: meta.source, title: stripExtension(meta.filename), mimeType: officeKind === "docx" ? DOCX_MIME : XLSX_MIME, text };
+  }
+  const raw = decodeDocumentText(buffer);
+  if (isHtml(meta.filename, mimeType)) {
+    return {
+      kind: "webpage",
+      source: meta.source,
+      title: extractHtmlTitle(raw) || stripExtension(meta.filename),
+      mimeType,
+      text: normalizeText(decodeHtml(htmlToText(raw))),
+    };
+  }
+  if (isTextLike(meta.filename, mimeType)) {
+    return {
+      kind: "text",
+      source: meta.source,
+      title: stripExtension(meta.filename),
+      mimeType,
+      text: normalizeText(raw),
+    };
+  }
+  throw new Error(`Unsupported material type: ${mimeType || meta.filename}`);
+}
+
+function renderMaterialMarkdown(input: {
+  readonly title: string;
+  readonly kind: MaterialKind;
+  readonly purpose: MaterialPurpose;
+  readonly source: string;
+  readonly mimeType: string;
+  readonly text: string;
+  readonly totalPages?: number;
+}): string {
+  return [
+    `# ${input.title}`,
+    "",
+    "## Metadata",
+    `- kind: ${input.kind}`,
+    `- purpose: ${input.purpose}`,
+    `- source: ${input.source}`,
+    `- mime_type: ${input.mimeType}`,
+    input.totalPages !== undefined ? `- total_pages: ${input.totalPages}` : "",
+    `- char_count: ${input.text.length}`,
+    "",
+    "## Extracted content",
+    input.text,
+    "",
+  ].filter((line) => line !== "").join("\n");
+}
+
+function mimeFromFilename(filename: string): string {
+  const ext = extname(filename).toLowerCase();
+  if (ext === ".pdf") return "application/pdf";
+  if (ext === ".docx") return DOCX_MIME;
+  if (ext === ".xlsx") return XLSX_MIME;
+  if (ext === ".html" || ext === ".htm") return "text/html";
+  if (ext === ".json") return "application/json";
+  if (ext === ".md" || ext === ".markdown") return "text/markdown";
+  if (ext === ".csv") return "text/csv";
+  return "text/plain";
+}
+
+function isPdf(filename: string, mimeType: string): boolean {
+  return mimeType.includes("pdf") || extname(filename).toLowerCase() === ".pdf";
+}
+
+function isHtml(filename: string, mimeType: string): boolean {
+  const ext = extname(filename).toLowerCase();
+  return mimeType.includes("html") || ext === ".html" || ext === ".htm";
+}
+
+function isTextLike(filename: string, mimeType: string): boolean {
+  if (mimeType.startsWith("text/")) return true;
+  if (mimeType.includes("json") || mimeType.includes("xml") || mimeType.includes("yaml")) return true;
+  return [".txt", ".md", ".markdown", ".json", ".csv", ".tsv", ".yaml", ".yml", ".log"].includes(extname(filename).toLowerCase());
+}
+
+function htmlToText(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<\/?(?:p|h[1-6]|div|section|article|li|tr|blockquote)\b[^>]*>/gi, "\n\n")
+    .replace(/<br\b[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, "");
+}
+
+function extractHtmlTitle(html: string): string | undefined {
+  const match = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+  return match ? decodeHtml(match[1]).trim() : undefined;
+}
+
+function decodeHtml(value: string): string {
+  return value
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, "\"")
+    .replace(/&#39;/gi, "'");
+}
+
+function normalizeText(value: string): string {
+  return value.replace(/\r\n?/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function stripExtension(filename: string): string {
+  const ext = extname(filename);
+  return ext ? filename.slice(0, -ext.length) : filename;
+}
+
+function titleFromSource(input: IngestMaterialInput): string | undefined {
+  if (input.filename) return stripExtension(input.filename);
+  if (input.filePath) return stripExtension(basename(input.filePath));
+  if (!input.url) return undefined;
+  try {
+    const parsed = new URL(input.url);
+    return stripExtension(basename(parsed.pathname)) || parsed.hostname;
+  } catch {
+    return undefined;
+  }
+}
+
+function slug(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80) || "material";
+}

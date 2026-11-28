@@ -1,0 +1,235 @@
+{
+  "name": "@actalk/inkos-core",
+  "version": "2.0.0",
+  "description": "InkOS pi-agent production harness for story creation, governed context, retrieval, review, and interactive worlds",
+  "keywords": [
+    "story-creation-ai-agent",
+    "story-agent",
+    "ai-novel-writing",
+    "ai-writing-agent",
+    "novel-generator",
+    "interactive-fiction",
+    "ip-content",
+    "continuity-audit",
+    "style-cloning",
+    "ai-fiction",
+    "creative-writing-ai",
+    "llm-agent",
+    "zod-validation"
+  ],
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./llm/api-format": {
+      "types": "./dist/llm/api-format.d.ts",
+      "import": "./dist/llm/api-format.js"
+    },
+    "./interactive-film/evaluator": {
+      "types": "./dist/interactive-film/evaluator.d.ts",
+      "import": "./dist/interactive-film/evaluator.js"
+    },
+    "./interactive-film/graph-schema": {
+      "types": "./dist/interactive-film/graph-schema.d.ts",
+      "import": "./dist/interactive-film/graph-schema.js"
+    },
+    "./forecast/schema": {
+      "types": "./dist/forecast/schema.d.ts",
+      "import": "./dist/forecast/schema.js"
+    },
+    "./agent/agent-session": {
+      "types": "./dist/agent/agent-session.d.ts",
+      "import": "./dist/agent/agent-session.js"
+    },
+    "./agent/agent-tools": {
+      "types": "./dist/agent/agent-tools.d.ts",
+      "import": "./dist/agent/agent-tools.js"
+    },
+    "./agents/detection-insights": {
+      "types": "./dist/agents/detection-insights.d.ts",
+      "import": "./dist/agents/detection-insights.js"
+    },
+    "./agents/reviser": {
+      "types": "./dist/agents/reviser.d.ts",
+      "import": "./dist/agents/reviser.js"
+    },
+    "./agents/short-fiction": {
+      "types": "./dist/agents/short-fiction.d.ts",
+      "import": "./dist/agents/short-fiction.js"
+    },
+    "./forecast/runner": {
+      "types": "./dist/forecast/runner.d.ts",
+      "import": "./dist/forecast/runner.js"
+    },
+    "./harness/builtin-profiles": {
+      "types": "./dist/harness/builtin-profiles.d.ts",
+      "import": "./dist/harness/builtin-profiles.js"
+    },
+    "./harness/episode-store": {
+      "types": "./dist/harness/episode-store.d.ts",
+      "import": "./dist/harness/episode-store.js"
+    },
+    "./harness/explicit-action": {
+      "types": "./dist/harness/explicit-action.d.ts",
+      "import": "./dist/harness/explicit-action.js"
+    },
+    "./harness/legacy-migration": {
+      "types": "./dist/harness/legacy-migration.d.ts",
+      "import": "./dist/harness/legacy-migration.js"
+    },
+    "./harness/session-binding": {
+      "types": "./dist/harness/session-binding.d.ts",
+      "import": "./dist/harness/session-binding.js"
+    },
+    "./harness/tools/longform-production": {
+      "types": "./dist/harness/tools/longform-production.d.ts",
+      "import": "./dist/harness/tools/longform-production.js"
+    },
+    "./harness/tools/translation": {
+      "types": "./dist/harness/tools/translation.d.ts",
+      "import": "./dist/harness/tools/translation.js"
+    },
+    "./harness/work-store": {
+      "types": "./dist/harness/work-store.d.ts",
+      "import": "./dist/harness/work-store.js"
+    },
+    "./interaction/action-envelope": {
+      "types": "./dist/interaction/action-envelope.d.ts",
+      "import": "./dist/interaction/action-envelope.js"
+    },
+    "./interaction/export-artifact": {
+      "types": "./dist/interaction/export-artifact.d.ts",
+      "import": "./dist/interaction/export-artifact.js"
+    },
+    "./interaction/session": {
+      "types": "./dist/interaction/session.d.ts",
+      "import": "./dist/interaction/session.js"
+    },
+    "./llm/provider": {
+      "types": "./dist/llm/provider.d.ts",
+      "import": "./dist/llm/provider.js"
+    },
+    "./llm/service-presets": {
+      "types": "./dist/llm/service-presets.d.ts",
+      "import": "./dist/llm/service-presets.js"
+    },
+    "./models/book": {
+      "types": "./dist/models/book.d.ts",
+      "import": "./dist/models/book.js"
+    },
+    "./notify/dispatcher": {
+      "types": "./dist/notify/dispatcher.d.ts",
+      "import": "./dist/notify/dispatcher.js"
+    },
+    "./pipeline/detection-runner": {
+      "types": "./dist/pipeline/detection-runner.d.ts",
+      "import": "./dist/pipeline/detection-runner.js"
+    },
+    "./pipeline/runner": {
+      "types": "./dist/pipeline/runner.d.ts",
+      "import": "./dist/pipeline/runner.js"
+    },
+    "./pipeline/scheduler": {
+      "types": "./dist/pipeline/scheduler.d.ts",
+      "import": "./dist/pipeline/scheduler.js"
+    },
+    "./skills/activations": {
+      "types": "./dist/skills/activations.d.ts",
+      "import": "./dist/skills/activations.js"
+    },
+    "./skills/builtin-loader": {
+      "types": "./dist/skills/builtin-loader.d.ts",
+      "import": "./dist/skills/builtin-loader.js"
+    },
+    "./state/chapter-delete": {
+      "types": "./dist/state/chapter-delete.d.ts",
+      "import": "./dist/state/chapter-delete.js"
+    },
+    "./state/chapter-word-sync": {
+      "types": "./dist/state/chapter-word-sync.d.ts",
+      "import": "./dist/state/chapter-word-sync.js"
+    },
+    "./state/manager": {
+      "types": "./dist/state/manager.d.ts",
+      "import": "./dist/state/manager.js"
+    },
+    "./utils/analytics": {
+      "types": "./dist/utils/analytics.d.ts",
+      "import": "./dist/utils/analytics.js"
+    },
+    "./utils/atomic-file-set": {
+      "types": "./dist/utils/atomic-file-set.d.ts",
+      "import": "./dist/utils/atomic-file-set.js"
+    },
+    "./utils/book-id": {
+      "types": "./dist/utils/book-id.d.ts",
+      "import": "./dist/utils/book-id.js"
+    },
+    "./utils/effective-llm-config": {
+      "types": "./dist/utils/effective-llm-config.d.ts",
+      "import": "./dist/utils/effective-llm-config.js"
+    },
+    "./utils/length-metrics": {
+      "types": "./dist/utils/length-metrics.d.ts",
+      "import": "./dist/utils/length-metrics.js"
+    },
+    "./utils/llm-env": {
+      "types": "./dist/utils/llm-env.d.ts",
+      "import": "./dist/utils/llm-env.js"
+    },
+    "./utils/logger": {
+      "types": "./dist/utils/logger.d.ts",
+      "import": "./dist/utils/logger.js"
+    },
+    "./utils/proxy-fetch": {
+      "types": "./dist/utils/proxy-fetch.d.ts",
+      "import": "./dist/utils/proxy-fetch.js"
+    }
+  },
+  "files": [
+    "dist",
+    "!dist/__tests__",
+    "skills"
+  ],
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/qiyuhuating/zhiyuan.git",
+    "directory": "packages/core"
+  },
+  "scripts": {
+    "prepack": "npm run build && node ../../scripts/prepare-package-for-publish.mjs",
+    "postpack": "node ../../scripts/restore-package-json.mjs",
+    "prepublishOnly": "node ../../scripts/verify-no-workspace-protocol.mjs .",
+    "build": "node ../../scripts/clean-package-dist.mjs && tsc",
+    "dev": "tsc --watch",
+    "test": "vitest run",
+    "test:flows": "vitest run src/__tests__/*.flow.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mariozechner/pi-agent-core": "0.67.1",
+    "@mariozechner/pi-ai": "0.67.1",
+    "@sinclair/typebox": "^0.34.49",
+    "dotenv": "^16.4.0",
+    "epub-gen-memory": "^1.0.10",
+    "fast-xml-parser": "5.5.8",
+    "jszip": "3.10.1",
+    "js-yaml": "^4.1.1",
+    "undici": "6.21.3",
+    "unpdf": "^1.6.2",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/js-yaml": "^4.0.9",
+    "typescript": "^5.8.0",
+    "vitest": "^3.0.0"
+  },
+  "engines": {
+    "node": ">=22.16.0"
+  }
+}
