@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
-import { serve } from "@hono/node-server";
+import { serve, type ServerType } from "@hono/node-server";
+import { createDesktopSessionFetch } from "./desktop-session.js";
 import { gzipSync } from "node:zlib";
 import { randomUUID } from "node:crypto";
 import { recoverSessionAfterAgentFailure, workSessionResponseMetadata } from "./work-session.js";
@@ -6666,8 +6667,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 export async function startStudioServer(
   root: string,
   port = 4567,
-  options?: { readonly staticDir?: string; readonly hostname?: string; readonly allowedOrigins?: readonly string[] },
-): Promise<void> {
+  options?: { readonly staticDir?: string; readonly hostname?: string; readonly allowedOrigins?: readonly string[];
+    readonly desktopSession?: { readonly token: string; readonly initialHash: "" | "#/services" } },
+): Promise<ServerType> {
   await recoverAtomicFileSets(root, true);
   const config = await loadProjectConfig(root, { consumer: "studio", requireApiKey: false });
 
@@ -6713,6 +6715,18 @@ export async function startStudioServer(
   }
 
   const hostname = options?.hostname?.trim() || "127.0.0.1";
-  console.log(`InkOS Studio running on http://${hostname}:${port}`);
-  serve({ fetch: app.fetch, port, hostname });
+  if (options?.desktopSession && hostname !== "127.0.0.1") {
+    throw new Error("Desktop Studio must bind to the IPv4 loopback address.");
+  }
+  const fetch = options?.desktopSession
+    ? createDesktopSessionFetch(options.desktopSession.token, options.desktopSession.initialHash, app.fetch)
+    : app.fetch;
+  return new Promise<ServerType>((resolve, reject) => {
+    const server = serve({ fetch, port, hostname }, info => {
+      server.off("error", reject);
+      console.log("InkOS Studio running on http://" + hostname + ":" + info.port);
+      resolve(server);
+    });
+    server.once("error", reject);
+  });
 }

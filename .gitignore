@@ -13,6 +13,12 @@ test-project/
 .venv*/
 .gstack/
 .worktrees/
+.desktop-runtime/
+.desktop-bundle/
+.desktop-cache/
+/desktop-release/
+/src-tauri/target/
+/src-tauri/gen/
 docs/*
 !docs/harness-result-first-redesign.md
 !docs/CHANGELOG.md
@@ -21,6 +27,7 @@ docs/*
 !docs/README.en.md
 !docs/README.ja.md
 !docs/README.reference.md
+!docs/desktop.md
 novel-to-comic-research.docx
 .pnpm-store/
 tmp/

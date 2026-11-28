@@ -1,0 +1,18 @@
+[package]
+name = "zhiyuan"
+version = "2.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[build-dependencies]
+tauri-build = { version = "=2.7.4", features = [] }
+
+[dependencies]
+tauri = { version = "=2.12.5", features = ["custom-protocol"] }
+tauri-plugin-single-instance = "=2.5.4"
+dunce = "=1.0.5"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -43,6 +43,10 @@
 
 ## 快速开始
 
+### Windows 桌面版
+
+[Releases](https://github.com/qiyuhuating/zhiyuan/releases) 提供 Windows x64 Tauri 安装包。使用系统 WebView2，内置 Node.js 和创作运行时；默认工作区保存在应用数据目录。安装、首次启动与源码打包方法见[桌面版说明](docs/desktop.md)。
+
 ### 从源码运行纸鸢
 
 需要 Node.js 22.16+ 与 pnpm 9。以下方式运行的是本仓库版本，不是 npm 上的上游发布包。
