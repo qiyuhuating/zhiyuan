@@ -17,7 +17,7 @@ async function readFileOrDefault(path: string): Promise<string> {
   }
 }
 
-async function readPreviousEndingExcerpt(
+export async function readPreviousEndingExcerpt(
   bookDir: string,
   chapterNumber: number,
 ): Promise<string | undefined> {

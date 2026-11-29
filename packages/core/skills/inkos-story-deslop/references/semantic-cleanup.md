@@ -1,13 +1,7 @@
-# Semantic cleanup rubric
+# Close reading and refinement
 
-Ask of every suspect passage:
+Read the surrounding prose until you can hear its voice. Consider what the passage makes a reader perceive or feel, how its sentences sound together, and whether its perspective seems particular to this person or narrator.
 
-1. What story function should this passage perform?
-2. Is that function visible through action, image, evidence, choice, or consequence?
-3. Does the narrator explain an emotion already demonstrated?
-4. Could the sentence fit any character or story unchanged?
-5. Is detail carrying evidence, relationship, pressure, or voice?
-6. Is dialogue motivated, or is it disguised exposition?
-7. Does sentence rhythm match the scene's physical and emotional movement?
+Explore precise alternatives: a more revealing observation, a quieter phrase, a surprising but natural image, an omission that leaves space for inference, an extension that allows a thought to unfold, or a sentence whose cadence fits the moment. Compare the result in context. Sometimes an unusual phrase, rough edge or repeated word carries the personality of the work and deserves to remain.
 
-Repair by restoring concrete cause and character-specific behavior. Do not mechanically delete transitions, metaphors, three-part lists, or every occurrence of a flagged word.
+Seek greater expressiveness and fidelity to the author's voice rather than superficial variation. The reader should experience the story, not the process of editing it.

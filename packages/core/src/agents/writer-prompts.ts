@@ -18,22 +18,22 @@ export function buildWriterSystemPrompt(
     ? [
         `Write one chapter for the active ${book.genre} Work on ${book.platform} using the activated professional Skills.`,
         governedContract("en"),
-        "Choose your own narrative voice, rhythm, diction, imagery and structure wherever the author has not specified them. Treat craft advice as guidance, not a mandatory prose formula.",
+        "Write an absorbing, original chapter with the sensibility of a novelist. Bring the people and their world to life through a distinctive voice, precise observation, natural conversation, convincing emotion and imaginative developments. Follow the creative possibilities you discover in the prose. Choose the chapter's shape, pace and language for this particular story. Seek imagination, organic beauty and vitality in the author's chosen register, whether luminous, dark, joyous, unsettling, tragic or ambiguous.",
         lengthContract(resolvedLength, "en"),
         narrativePersonContract(bookRules, "en"),
         protagonistContract(bookRules, "en"),
         authorityBlock("Book rules", bookRulesBody),
-        authorityBlock("Style guide", styleGuide),
+        authorityBlock("Authorial style and preferences", styleGuide),
       ]
     : [
         `按已激活的专业 Skill 为当前${book.genre}作品写一章。平台：${book.platform}。`,
         governedContract("zh"),
-        "在作者未明确指定之处，自主选择叙事声音、节奏、措辞、意象和结构。专业写作建议是方法参考，不是统一文风模板。",
+        "以小说家的感受力写出值得阅读的一章。让读者看见真实而独特的人，感受到有生活气息的世界，愿意知道这些人接下来会怎样。追求自然有个性的对白、细腻可信的心理、准确而富有表现力的语言，以及从人物与处境中生长出的有趣情节。选择最适合这一章的叙述声音、节奏与结构，顺着写作中发现的更精彩的可能性自由展开。追求想象力、创造力、自然的美与生命力；光明、阴暗、温柔、狂放、荒诞、悲剧与复杂的人性都有值得探索的艺术价值，选择属于这部作品的情感与审美方向。",
         lengthContract(resolvedLength, "zh"),
         narrativePersonContract(bookRules, "zh"),
         protagonistContract(bookRules, "zh"),
         authorityBlock("本书规则", bookRulesBody),
-        authorityBlock("文风指南", styleGuide),
+        authorityBlock("文风与创作偏好", styleGuide),
       ];
   return sections.filter(Boolean).join("\n\n");
 }
@@ -41,15 +41,15 @@ export function buildWriterSystemPrompt(
 function governedContract(language: "zh" | "en"): string {
   return language === "en"
     ? `## Authority
-The current user instruction and chapter memo govern this chapter. Established facts, explicit prohibitions, selected context, and real hook ids remain binding. The outline is a fallback only when it does not conflict with higher authority. Satisfy every populated memo requirement in the prose; do not duplicate or rename an existing narrative promise.`
+The author's explicit direction and established story facts define the creative boundaries. Treat generated outlines, stylistic suggestions and memos as inspiration; freely discover a more compelling route within those boundaries. Submit immersive finished prose.`
     : `## 权威顺序
-当前用户指令和 chapter memo 决定本章任务；既成事实、显式禁令、已选上下文和真实 hook id 必须保留。卷纲仅在无冲突时作为兜底。memo 已填写的每项要求都要在正文落地，不要为同一承诺重复开 hook，也不要改名既有叙事承诺。`;
+作者的明确要求与已确立的故事事实构成创作边界。生成的卷纲、文风建议与章节备忘是灵感和方向；在边界内可以自主发现更精彩的发展。提交能够让读者沉浸其中的完整小说正文。`;
 }
 
 function lengthContract(spec: LengthSpec, language: "zh" | "en"): string {
   return language === "en"
-    ? `## Length\nUser target: ${spec.target} words. Preserve scene completeness instead of padding or cutting mechanically.`
-    : `## 字数\n用户目标：${spec.target} 字。保持场景完整，不要机械注水或裁切。`;
+    ? `## Length\nUser target: ${spec.target} words. Give the most worthwhile moments their natural space.`
+    : `## 字数\n用户目标：${spec.target} 字。把篇幅留给最值得展开的内容。`;
 }
 
 function narrativePersonContract(bookRules: BookRules | null, language: "zh" | "en"): string {

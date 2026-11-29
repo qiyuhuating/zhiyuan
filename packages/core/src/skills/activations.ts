@@ -26,8 +26,9 @@ const WORK_CREATION_SKILLS: Readonly<Record<string, string>> = {
 
 export function requiredWorkSkillIds(work: WorkManifest | null): string[] {
   const creationKind = work?.metadata.creationKind;
-  if (typeof creationKind !== "string") return [];
-  const skillId = WORK_CREATION_SKILLS[creationKind];
+  const kind=typeof creationKind==="string"?creationKind:typeof work?.metadata.fanficMode==="string"?"fanfic":undefined;
+  if (!kind) return [];
+  const skillId = WORK_CREATION_SKILLS[kind];
   return skillId ? [skillId] : [];
 }
 

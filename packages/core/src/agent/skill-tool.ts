@@ -221,10 +221,25 @@ export async function retrieveSkillResources(
 export async function hydrateActivatedSkillGuidance(
   activations: ReadonlyArray<ActivatedSkillGuidance> | undefined,
   query: string,
+  workerId?: string,
 ): Promise<ReadonlyArray<ActivatedSkillGuidance> | undefined> {
   if (!activations || activations.length === 0) return activations;
   return Promise.all(activations.map(async (activation) => {
     if (!activation.skill.baseDir) return activation;
+    const phaseReferences: Record<string, string[]> = {
+      architect: ["foundation-design", "reader-contract-and-progression"],
+      planner: ["reader-contract-and-progression"],
+      writer: ["reader-contract-and-progression", "scene-dialogue-and-length-budget"],
+      "state-validator": ["state-projection"],
+      settler: ["state-projection"],
+      "continuity-auditor": ["state-projection"],
+      reviser: ["reader-contract-and-progression", "scene-dialogue-and-length-budget"],
+    };
+    const phase = activation.skill.id === "inkos-long-writing" && activation.skill.source === "builtin" && workerId ? phaseReferences[workerId] : undefined;
+    if (phase) {
+      const selected=await loadLinkedSkillResources(activation.skill,phase.map(name=>"references/"+name+".md"));
+      return {skill:activation.skill,resources:selected};
+    }
     const linked = await loadLinkedSkillResources(activation.skill);
     const linkedPaths = new Set(linked.map(resource => resource.path));
     const resources = (await retrieveSkillResources(
@@ -246,9 +261,9 @@ export async function hydrateActivatedSkillGuidance(
 }
 
 /** Literal local document links in SKILL.md are part of its instructions, independent of query language. */
-export async function loadLinkedSkillResources(skill: AgentSkill): Promise<ActivatedSkillResource[]> {
+export async function loadLinkedSkillResources(skill: AgentSkill, selectedPaths?: readonly string[]): Promise<ActivatedSkillResource[]> {
   if (!skill.baseDir) return [];
-  const paths = [...new Set([...skill.body.matchAll(/(?:`|\]\()((?:references|examples)\/[^`\n)]+\.(?:md|txt))(?:`|\))/g)].map(match => match[1]!))];
+  const paths = selectedPaths ?? [...new Set([...skill.body.matchAll(/(?:`|\]\()((?:references|examples)\/[^`\n)]+\.(?:md|txt))(?:`|\))/g)].map(match => match[1]!))];
   return Promise.all(paths.map(async path => {
     const fullPath = safeChildPath(skill.baseDir!, path);
     const info = await lstatWithoutSymlinks(skill.baseDir!, fullPath);

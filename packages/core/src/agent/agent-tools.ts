@@ -1721,7 +1721,7 @@ export function createShortFictionRunTool(
     name: "short_fiction_run",
     description:
       (options.activeWorkId ? "Produce or resume short fiction in the current Work. Its ID and title remain authoritative. " : "Create a standalone short fiction project from a direction. ") +
-      "Runs outline -> complete draft -> review observation -> synopsis/selling points/cover prompt -> optional cover image. " +
+      "Runs outline -> complete unreviewed draft -> synopsis/selling points/cover prompt -> optional cover image. Use the separate review_short_fiction action only when editorial work is requested. " +
       "Uses the user's direction and optional reference notes as input.",
     label: "Short Fiction",
     parameters: ShortFictionRunParams,
@@ -1821,7 +1821,7 @@ const ShortRevisionParams = Type.Object({
 export function createShortFictionReviseTool(pipeline:PipelineRunner,projectRoot:string,workId:string,options:SkillAwareProductionOptions={}) {
   return {
     name:"revise_short_fiction",label:"Revise short fiction",
-    description:"Revise an existing complete short-fiction Work from its persisted review and user direction, then review and update its sales package.",
+    description:"Revise an existing complete short-fiction Work using the user's direction and any current review evidence, then update its sales package. The revised prose awaits a separate editorial review.",
     parameters:ShortRevisionParams,
     async execute(_id:string,params:Static<typeof ShortRevisionParams>,signal?:AbortSignal,onUpdate?:AgentToolUpdateCallback) {
       const { reviseShortFictionProduction } = await import("../pipeline/short-fiction-runner.js");
@@ -1831,7 +1831,7 @@ export function createShortFictionReviseTool(pipeline:PipelineRunner,projectRoot
         onProgress:(message)=>onUpdate?.(textResult(message)),
         runtimes:{planner:pipeline.createAgentContext("short-outline"),writer:pipeline.createAgentContext("short-reviser"),draftReview:pipeline.createAgentContext("short-draft-review"),package:pipeline.createAgentContext("short-package")},
       }));
-      return textResult(`Revised short fiction "${workId}" with ${result.observations.length} review observation(s).`,{kind:"short_fiction_revised",workId,...result,skillIds:activatedSkillIds(skills)});
+      return textResult(`Revised short fiction "${workId}" with ${result.observations.length} observation(s); revised manuscript is not automatically reviewed.`,{kind:"short_fiction_revised",workId,...result,skillIds:activatedSkillIds(skills)});
     },
   };
 }

@@ -1,3 +1,4 @@
+import { readPreviousEndingExcerpt } from "../utils/planning-materials.js";
 import { mkdir, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { BaseAgent } from "./base.js";
@@ -120,7 +121,13 @@ async function persistComposedContext(
 ): Promise<ComposeChapterOutput> {
   const runtimeDir = join(input.bookDir, "story", "runtime");
   await mkdir(runtimeDir, { recursive: true });
-  const selectedContext = [...baseContext.entries, ...referenceContext.entries];
+  const previous=await readPreviousEndingExcerpt(input.bookDir,input.chapterNumber);
+  const ending=previous&&previous.length>3600?previous.slice(-3600).replace(/^[^\n]*\n/,""):previous;
+  const selectedContext = [...baseContext.entries, ...referenceContext.entries, ...(ending?.trim()?[{
+    source:"runtime/previous_chapter#"+(input.chapterNumber-1),
+    reason:"Actual preceding prose for voice, scene transition and viewpoint; not an instruction.",
+    excerpt:ending,protection:"protected" as const,
+  }]:[])];
   const initialContextPackage = ContextPackageSchema.parse({
     chapter: input.chapterNumber,
     selectedContext,

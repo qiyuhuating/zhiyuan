@@ -54,13 +54,13 @@ describe("external skill loader", () => {
       expect.objectContaining({
         id: "inkos-long-writing",
         source: "builtin",
-        body: expect.stringContaining("objective, resistance"),
+        body: expect.stringContaining("preferences and sources of inspiration"),
         baseDir: expect.stringMatching(/skills[\\/]inkos-long-writing$/),
       }),
       expect.objectContaining({
         id: "inkos-story-review",
         source: "builtin",
-        body: expect.stringContaining("parser or model-format failure"),
+        body: expect.stringContaining("model or formatting failure"),
       }),
       expect.objectContaining({
         id: "inkos-play-world",

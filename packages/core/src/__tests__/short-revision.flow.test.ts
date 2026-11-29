@@ -72,6 +72,9 @@ it("defers the cover when packaging fails and resumes it from the completed visu
       coverEndpoint:`http://127.0.0.1:${(server.address() as {port:number}).port}/v1/images/generations`,coverApiKeyEnv:"INKOS_TEST_COVER_KEY",coverModel:"image-fixture",
       runtimes:{planner:runtime,writer:runtime,draftReview:runtime,package:runtime}};
     const first=await runShortFictionProduction(options);
+    expect(ShortFictionDraftReviewerAgent.prototype.reviewDraft).not.toHaveBeenCalled();
+    expect(first.stageResults?.review).toBeUndefined();
+    expect(first.delivery).toMatchObject({status:"checks_passed",editorialStatus:"draft"});
     expect(first.observations).toEqual(expect.arrayContaining([expect.objectContaining({code:"SHORT_COVER_PACKAGE_REQUIRED",assessment:"unavailable"})]));
     expect(requests).toEqual([]);
     await expect(readFile(join(root,"works/night-light/source/final/sales-package.json"))).rejects.toMatchObject({code:"ENOENT"});
@@ -79,6 +82,7 @@ it("defers the cover when packaging fails and resumes it from the completed visu
     const staged=await syncWorkSourceArtifacts({projectRoot:root,workId:"night-light",accept:false,writes:[{relativePath:"works/night-light/source/notes.md",content:"An unrelated candidate."}]});
     const notes=staged.artifacts.find(a=>a.revisions.some(r=>r.path==="source/notes.md"))!;
     const second=await runShortFictionProduction({...options,retryStages:["package","cover"]});
+    expect(ShortFictionDraftReviewerAgent.prototype.reviewDraft).not.toHaveBeenCalled();
     expect(second.coverError).toBeUndefined();
     expect(requests).toHaveLength(1);
     expect(requests[0]!.prompt).toContain(sales.coverPrompt);
@@ -222,7 +226,7 @@ it.each(["resume", "restart", "finalize"] as const)("%s preserves revision owner
       throw Object.assign(new Error("model interrupted"),{code:"MODEL_STREAM_IDLE"});
     })
     .mockImplementationOnce(async(input)=>{
-      expect(input).toMatchObject({direction:mode!=="restart"?"Resolve the review":"Resolve the newly reviewed issue",review:mode!=="restart"?"":"A later review",chapterNumbers:[1,2],charsPerChapter:40,maxChapterLength:60});
+      expect(input).toMatchObject({direction:mode!=="restart"?"Resolve the review":"Resolve the newly reviewed issue",review:"",chapterNumbers:[1,2],charsPerChapter:40,maxChapterLength:60});
       if(mode!=="restart") {
         expect(input.resume?.completed).toEqual([1]);
         expect(input.resume?.draft.chapters[0]).toEqual(changed.chapters[0]);
@@ -260,7 +264,7 @@ it.each(["resume", "restart", "finalize"] as const)("%s preserves revision owner
   // A newer review must not silently change the saved job's original inputs.
   await commitAtomicFileSet({rootDir:root,writes:[{relativePath:"works/short/source/reviews/draft-v001.md",content:"A later review"}]});
   if(mode==="finalize") {
-    vi.mocked(ShortFictionDraftReviewerAgent.prototype.reviewDraft).mockImplementationOnce(async()=>{
+    pack.mockImplementationOnce(async()=>{
       controller.abort();
       throw controller.signal.reason;
     });
@@ -280,6 +284,7 @@ it.each(["resume", "restart", "finalize"] as const)("%s preserves revision owner
   expect(result.status).toBe("success");
   expect((result.data as {kind:string}).kind).toBe("short_fiction_revised");
   expect(actionObservation(result).facts.revisionChanges).toEqual({chapterNumbers:[1,2],openingChanged:false,titleChanged:false,outlineChanged:true});
+  expect(ShortFictionDraftReviewerAgent.prototype.reviewDraft).not.toHaveBeenCalled();
   expect(pack.mock.calls[0]?.[0].draft.chapters).toEqual(changed.chapters);
   const after=await loadWorkManifest(root,"short");
   const artifact=after.artifacts.find(a=>a.id===original.id)!;

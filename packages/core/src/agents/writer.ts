@@ -1,3 +1,4 @@
+import { renderCreativeContext } from "../utils/creative-context.js";
 import { BaseAgent } from "./base.js";
 import {renderChapterDocument} from '../utils/chapter-document.js';
 import type { BookConfig } from "../models/book.js";
@@ -7,8 +8,6 @@ import { buildSettlerSystemPrompt, buildSettlerUserPrompt } from "./settler-prom
 import { createSettlementToolSchema } from "./settler-tool.js";
 import { verifyEntityEvidence } from "../state/story-identity.js";
 import { ChapterDraftToolSchema } from "./writer-tool.js";
-import { Type } from "@sinclair/typebox";
-import { applyStyleRepairs, continuityStyleHints, lintChapterStyle, styleRepairTargets } from "../style-linter.js";
 import { readBookRules } from "./rules-reader.js";
 import type { ChapterIntent, ChapterMemo, ContextPackage } from "../models/input-governance.js";
 import type { LengthSpec } from "../models/length-governance.js";
@@ -77,6 +76,7 @@ export interface WriteChapterOutput {
   readonly title: string;
   readonly content: string;
   readonly wordCount: number;
+  readonly draftWordCount?:number;
   readonly postSettlement: string;
   readonly runtimeStateDelta: RuntimeStateDelta;
   readonly runtimeStateSnapshot: RuntimeStateSnapshot;
@@ -98,10 +98,6 @@ export class WriterAgent extends BaseAgent {
 
   private logInfo(language: "zh" | "en", messages: { zh: string; en: string }): void {
     this.ctx.logger?.info(this.localize(language, messages));
-  }
-
-  private logWarn(language: "zh" | "en", messages: { zh: string; en: string }): void {
-    this.ctx.logger?.warn(this.localize(language, messages));
   }
 
   async writeChapter(input: WriteChapterInput): Promise<WriteChapterOutput> {
@@ -164,43 +160,8 @@ export class WriterAgent extends BaseAgent {
       },
       { temperature: creativeTemperature },
     );
-    let content = creativeSubmission.content.trim();
-    let repairUsage: TokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
-    const styleIssues = lintChapterStyle(content);
-    if (book.styleRepair === true && styleIssues.length > 0) {
-      const { result, usage } = await this.submitStructured(
-        [
-          { role: "system", content: resolvedLanguage === "en"
-            ? "Repair only flagged prose paragraphs. Remove stock phrases and excess dashes, use concrete action rather than abstract emotion, and avoid explanatory moralizing at paragraph endings. Preserve every plot fact, character voice, viewpoint, injury, possession, and intentional dialogue. Adjacent paragraphs are read-only context. Return only the smallest necessary replacements; do not invent or delete story events."
-            : "仅精修被标记的正文段落。去除套话与多余破折号，用具体动作替代空泛情绪，不在段末解释或升华。保留剧情事实、人物说话习惯、视角、伤势、道具和有意使用的对白。相邻段落仅供阅读。只返回必要的最小替换，不得新增或删除剧情事件。" },
-          { role: "user", content: JSON.stringify(styleRepairTargets(content, styleIssues)) },
-        ],
-        {
-          name: "submit_style_repairs",
-          label: resolvedLanguage === "en" ? "Submit paragraph repairs" : "提交局部精修",
-          description: "Replace only distinct flagged paragraphs; keep all other text unchanged.",
-          parameters: Type.Object({
-            repairs: Type.Array(Type.Object({
-              paragraph: Type.Integer({ minimum: 0 }),
-              replacement: Type.String({ minLength: 1 }),
-            })),
-          }),
-          validate: (value) => {
-            applyStyleRepairs(content, value.repairs);
-            return value;
-          },
-        },
-        { temperature: 0.3, professionalGuidance: false },
-      );
-      content = applyStyleRepairs(content, result.repairs);
-      repairUsage = usage;
-    }
-    for (const hint of continuityStyleHints(content, runtimeSnapshot.currentState.facts, chapterNumber)) {
-      this.logWarn(resolvedLanguage, {
-        zh: "连续性待审查（不自动修改）：" + hint,
-        en: "Possible continuity conflict (not automatically changed): " + hint,
-      });
-    }
+    const content = creativeSubmission.content.trim();
+    const draftWordCount=countChapterLength(content,resolvedLengthSpec.countingMode);
     const creative = {
       title: creativeSubmission.title.trim(),
       content,
@@ -236,9 +197,9 @@ export class WriterAgent extends BaseAgent {
 
     // ── Merge into WriteChapterOutput ──
     const tokenUsage: TokenUsage = {
-      promptTokens: creativeUsage.promptTokens + repairUsage.promptTokens + settleUsage.promptTokens,
-      completionTokens: creativeUsage.completionTokens + repairUsage.completionTokens + settleUsage.completionTokens,
-      totalTokens: creativeUsage.totalTokens + repairUsage.totalTokens + settleUsage.totalTokens,
+      promptTokens: creativeUsage.promptTokens + settleUsage.promptTokens,
+      completionTokens: creativeUsage.completionTokens + settleUsage.completionTokens,
+      totalTokens: creativeUsage.totalTokens + settleUsage.totalTokens,
     };
 
     return {
@@ -246,6 +207,7 @@ export class WriterAgent extends BaseAgent {
       title: creative.title,
       content: creative.content,
       wordCount: creative.wordCount,
+      draftWordCount,
       postSettlement: settlement.postSettlement,
       runtimeStateDelta: resolvedRuntimeStateDelta,
       runtimeStateSnapshot: runtimeStateArtifacts.snapshot,
@@ -368,7 +330,7 @@ export class WriterAgent extends BaseAgent {
         parameters: createSettlementToolSchema(params.allowNewHooks),
         validate: (value) => validateSettlementHookIds(value, knownHookIds),
       },
-      { temperature: 0.3, maxTokens: Math.min(16384, this.ctx.client.defaults.maxTokens) },
+      { temperature: 0.3, maxTokens: Math.min(16384, this.ctx.client.defaults.maxTokens), operation: "settler" },
     );
     const runtimeStateDelta = RuntimeStateDeltaSchema.parse({
       chapter: params.chapterNumber,
@@ -513,7 +475,7 @@ export class WriterAgent extends BaseAgent {
       entry.protection !== "protected" || !STABLE_WRITER_CONTEXT_SOURCES.has(entry.source));
     const directionEntries = dynamicEntries.filter(entry => entry.source === "story/current_focus.md" || entry.source === "story/author_intent.md");
     const otherEntries = dynamicEntries.filter(entry => !directionEntries.includes(entry));
-    const contextSections = renderNarrativeSelectedContext(otherEntries, language);
+    const contextSections = renderCreativeContext(otherEntries.filter(entry=>entry.source!=="runtime/chapter_memo"), language);
     const userDirectionBlock = directionEntries.length > 0
       ? (language === "en"
           ? `## User direction (overrides model defaults — must follow)\n${renderNarrativeSelectedContext(directionEntries, language)}\n`
@@ -522,7 +484,7 @@ export class WriterAgent extends BaseAgent {
 
     const lengthRequirementBlock = this.buildLengthRequirementBlock(params.lengthSpec, params.language ?? "zh");
     const chapterContextBlock = this.buildChapterContextBlock(params.externalContext, language);
-    const briefNarrative = renderMemoAsNarrativeBlock(params.chapterMemo, params.chapterIntentData, language);
+    const briefNarrative = (language === "en" ? "## Optional creative memo (not a required plot)\n" : "## 可选创作备忘（并非必写情节）\n") + renderMemoAsNarrativeBlock({...params.chapterMemo,threadRefs:[]}, params.chapterIntentData, language);
 
     if (params.language === "en") {
       return `Write chapter ${params.chapterNumber}.
@@ -600,13 +562,13 @@ ${selectedContext || "- none"}\n`;
       return `Requirements:
 - User target length: ${lengthSpec.target} words
 - ${bounds.join("; ") || "No additional hard range specified."} (words)
-- Keep the scene complete; do not pad or cut mechanically`;
+- Give each important moment the space that suits it`;
     }
 
     return `要求：
 - 用户目标字数：${lengthSpec.target}字
 - ${bounds.join("; ") || "未指定额外硬性范围"}；中文按正文非空白字符计数，含标点，不含标题
-- 保持场景完整，不要机械注水或裁切`;
+- 根据内容的表现需要安排篇幅`;
   }
 
   private async readFileOrDefault(path: string): Promise<string> {

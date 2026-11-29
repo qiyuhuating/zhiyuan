@@ -3,8 +3,8 @@ import { renderNarrativeSelectedContext } from "../utils/narrative-control.js";
 
 export function getPlannerMemoSystemPrompt(language: "zh" | "en" = "zh"): string {
   return language === "en"
-    ? "Compile the supplied governed context into one chapter memo. Do not write prose. Professional planning methodology comes only from the activated Skill. Preserve user direction and established facts, use only supplied hook ids, and submit one concrete goal plus a readable Markdown plan through the result tool."
-    : "把输入的 governed context 编译为一份章节 memo，不写正文。专业规划方法只来自已激活 Skill。保留用户方向和既成事实，只使用输入中存在的 hook id，并通过结果工具提交一个具体目标和完整可读的 Markdown 计划。";
+    ? "Offer the novelist a concise creative orientation for the next chapter. Consider the most intriguing possibilities in the people, setting, relationships and ongoing story, and bring forward the few established facts that matter. A memorable image, emotional prospect, question or situation may be enough. Let the writer discover the events and form. Respect explicit author direction and use existing hook IDs when relevant. Submit the memo through the result tool."
+    : "为小说家提供下一章简洁而富有启发性的创作方向。想一想人物、关系、场景和已有故事中最有趣的可能性，提示真正相关的既成事实。一幅画面、一种情绪、一段关系、一个疑问或一种处境就可以成为创作起点。具体事件和叙事形式留给写作者在正文中发现。遵循作者明确要求；关联已有伏笔时使用真实编号。通过结果工具提交备忘。";
 }
 
 export function buildPlannerUserMessage(input: {

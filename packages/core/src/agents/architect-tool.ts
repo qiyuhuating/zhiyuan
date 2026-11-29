@@ -1,22 +1,22 @@
 import { Type } from "@sinclair/typebox";
 
 export const FoundationOutlineToolSchema = Type.Object({
-  storyFrame: Type.String({ minLength: 1, description: "Concise readable foundation: premise, central conflict, motives, constraints and causal resolution. Keep detailed character cards and chapter prose for their own documents." }),
-  volumeMap: Type.String({ minLength: 1, description: "Readable volume and chapter-direction Markdown covering the requested story, with brief causal beats for each chapter rather than drafted scenes." }),
+  storyFrame: Type.String({ minLength: 1, description: "Readable foundation: premise, distinctive interests, character motives, established boundaries and provisional possibilities. Do not prescribe an unrequested resolution." }),
+  volumeMap: Type.String({ minLength: 1, description: "Readable broad direction for the requested span; use arcs, chapters or other divisions as appropriate. Do not require a fixed event sequence unless the author requests it." }),
 });
 
 export const BookRulesDataToolSchema = Type.Object({
   protagonist: Type.Optional(Type.Object({
     name: Type.String(),
-    personalityLock: Type.Array(Type.String()),
-    behavioralConstraints: Type.Array(Type.String()),
+    personalityLock: Type.Array(Type.String({description:"Author-required or canon-established traits; do not turn a habit into an absolute behavioral rule."})),
+    behavioralConstraints: Type.Array(Type.String({description:"Explicit author or established canon constraints only, not predictions of future choices."})),
   })),
   genreLock: Type.Optional(Type.Object({
     primary: Type.String(),
     forbidden: Type.Array(Type.String()),
   })),
   narrativePerson: Type.Optional(Type.String({ description: "Narrative person in the user's own terms." })),
-  prohibitions: Type.Array(Type.String()),
+  prohibitions: Type.Array(Type.String({description:"Only author-imposed or established world constraints; never generic craft advice."})),
   enableFullCastTracking: Type.Boolean(),
   fanficMode: Type.Optional(Type.String()),
   allowedDeviations: Type.Array(Type.String()),

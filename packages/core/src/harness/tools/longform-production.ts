@@ -48,7 +48,8 @@ const WriteChaptersParams = Type.Object({
 
 const ReviewChapterParams = Type.Object({
   bookId: Type.Optional(Type.String()),
-  chapterNumber: Type.Optional(Type.Integer({ minimum: 1 })),
+  chapterNumber: Type.Optional(Type.Integer({ minimum: 1, description:"First existing chapter to review." })),
+  chapterCount: Type.Optional(Type.Integer({minimum:1,description:"Number of already drafted consecutive chapters; review as one manuscript. Wait until the entire requested range exists."})),
 });
 
 const ReviseChapterParams = Type.Object({
@@ -56,6 +57,7 @@ const ReviseChapterParams = Type.Object({
   instruction: Type.String(),
   bookId: Type.Optional(Type.String()),
   chapterNumber: Type.Optional(Type.Integer({ minimum: 1 })),
+  editorial:Type.Optional(Type.Boolean({description:"Explicitly request independent literary repair and blind comparison of the latest completed draft, after the writing phase."})),
   mode: Type.Optional(Type.Union([
     Type.Literal("spot-fix"), Type.Literal("polish"), Type.Literal("rewrite"),
     Type.Literal("rework"), Type.Literal("anti-detect"),
@@ -194,7 +196,7 @@ export function createWriteChaptersTool(
   return {
     name: "write_chapters",
     label: "Write chapters",
-    description: "Write a specific consecutive range of new chapters. startChapterNumber must match the next unwritten chapter; an existing or skipped range is rejected before generation. Inspect existing chapters for review, revision or export instead of resending an already completed writing range. This persists chapter artifacts and story state.",
+    description: "Write a specific consecutive range of new chapters. startChapterNumber must match the next unwritten chapter; an existing or skipped range is rejected before generation. Inspect existing chapters for review, revision or export instead of resending an already completed writing range. This persists UNREVIEWED chapter drafts and story memory, without literary review. Finish the entire requested draft range first. Use review_chapter separately only for an explicit editorial or combined writing-and-review request.",
     parameters: WriteChaptersParams,
     async execute(_toolCallId, params: Static<typeof WriteChaptersParams>, signal, onUpdate) {
         const bookId = resolveBookId("write_chapters", params.bookId, activeBookId);
@@ -205,7 +207,7 @@ export function createWriteChaptersTool(
           wordCount: params.chapterWordCount,
           externalContext: params.instruction,
           onChapterComplete(result, completed, total) {
-            progress(onUpdate, `Completed chapter ${result.chapterNumber} (${completed}/${total}).`);
+            progress(onUpdate, `Drafted chapter ${result.chapterNumber} (${completed}/${total}); editorial review pending.`);
           },
         }));
         const first = results[0];
@@ -215,13 +217,14 @@ export function createWriteChaptersTool(
           status:checked.some(result=>result.delivery!.status==="needs_revision")?"needs_revision":"checks_passed",
           chapters:checked.map(result=>({chapterNumber:result.chapterNumber,...result.delivery})),
         }:undefined;
-        return textResult(`Completed ${results.length} chapter(s) for "${bookId}".`, {
+        return textResult(`Drafted ${results.length} chapter(s) for "${bookId}"; editorial review pending.`, {
           kind: results.length === 1 ? "chapter_written" : "chapters_written",
           bookId,
           requestedCount: count,
           startChapterNumber: params.startChapterNumber,
           endChapterNumber: params.startChapterNumber + count - 1,
           completedCount: results.length,
+          editorialStatus: "draft",
           ...(delivery?{delivery}:{}),
           observations,
           skillIds: skills.map((skill) => skill.skill.id),
@@ -253,11 +256,16 @@ export function createReviewChapterTool(
   return {
     name: "review_chapter",
     label: "Review chapter",
-    description: "Review one persisted chapter and record evidence-backed observations.",
+    description: "Independently review already completed drafts, optionally a consecutive range as one manuscript. Assess literature and factual continuity separately. Do not modify prose or interleave review with drafting.",
     parameters: ReviewChapterParams,
     async execute(_toolCallId, params: Static<typeof ReviewChapterParams>, signal) {
         const bookId = resolveBookId("review_chapter", params.bookId, activeBookId);
         const skills = activatedSkills(options, "auditor");
+        if((params.chapterCount??1)>1){
+          if(params.chapterNumber===undefined)throw new Error("A manuscript review range requires its first chapter.");
+          const review=await runPipeline(pipeline,signal,options,()=>pipeline.reviewChapters(bookId,params.chapterNumber!,params.chapterCount!));
+          return textResult("Reviewed "+review.chapterCount+" persisted drafts: "+review.editorialStatus+".",{kind:"manuscript_review",workId:bookId,bookId,...review,skillIds:skills.map(skill=>skill.skill.id)});
+        }
         const review = await runPipeline(pipeline, signal, options, () => pipeline.reviewChapter(bookId, params.chapterNumber));
         return textResult(`Reviewed chapter ${review.chapterNumber}; ${review.observations.length} observation(s).`, {
           kind: "chapter_review",
@@ -265,6 +273,7 @@ export function createReviewChapterTool(
           bookId,
           chapterNumber: review.chapterNumber,
           summary: review.summary,
+          editorialStatus:review.editorialStatus,
           observations: review.observations,
           ...(review.reviewedArtifact?{reviewedArtifact:review.reviewedArtifact}:{}),
           ...(review.delivery?{delivery:review.delivery}:{}),
@@ -292,7 +301,7 @@ export function createReviseChapterTool(
           pipeline,
           signal,
           options,
-          () => pipeline.reviseDraft(bookId, params.chapterNumber, mode, params.instruction,{targetText:params.targetText}),
+          () => pipeline.reviseDraft(bookId, params.chapterNumber, mode, params.instruction,{targetText:params.targetText,editorial:params.editorial}),
         );
         return textResult(
           result.changed ? `Revised chapter ${result.chapterNumber}.` : `Chapter ${result.chapterNumber} was unchanged.`,

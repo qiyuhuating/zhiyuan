@@ -207,13 +207,13 @@ function buildRevisionProtocol(mode: ReviseMode, language: "zh" | "en", boundRan
     ? "Revise only the host-bound editable ranges according to the activated professional Skill and governed context. Submit replacements through the required tool. Preserve all other text."
     : "按已激活的专业 Skill 和权威上下文，仅修订宿主已绑定的范围。通过指定工具提交替换文本，保留范围外正文。";
   const modes: Record<ReviseMode, { readonly en: string; readonly zh: string }> = {
-    polish: { en: "Edit wording only; keep facts, events, characters, and causality.", zh: "只改文字表面，保持事实、事件、人物和因果。" },
+    polish: { en: "Refine the language, cadence and expression in the existing voice; preserve facts, events, characters and causality.", zh: "在原有文风中打磨措辞、节奏与表现力，保留事实、事件、人物和因果。" },
     rewrite: { en: "Rewrite the affected passages; rewrite the whole chapter only when the instruction spans it.", zh: "重写受影响段落；只有要求跨越整章时才重写整章。" },
     rework: { en: "Scenes and conflict may be restructured within the supplied authority.", zh: "可在输入权威范围内重构场景与冲突。" },
-    "anti-detect": { en: "Change wording only while preserving story facts and causality.", zh: "只调整文字表面，保持剧情事实和因果。" },
+    "anti-detect": { en: "Restore characteristic voice and expressive precision through wording changes; preserve story facts and causality.", zh: "通过措辞调整恢复有个性的声音与准确的表达，保持剧情事实和因果。" },
     "spot-fix": { en: "Select only the source line ranges needed for the local request, then replace those ranges while preserving surrounding text.", zh: "先选择局部请求涉及的原文行范围，再替换这些范围，保留范围外正文。" },
   };
   return language === "en"
-    ? `Revise with the activated professional Skill and governed context. ${modes[mode].en} Submit the result through the required tool.`
-    : `按已激活的专业 Skill 和 governed context 修订。${modes[mode].zh}通过指定结果工具提交。`;
+    ? `Help the existing prose realize its own strongest possibilities in its established voice, using the activated Skill and context. ${modes[mode].en} Submit the result through the required tool.`
+    : `结合已激活的 Skill 与作品上下文，让原稿的独特声音和表现力得到更充分的发挥。${modes[mode].zh}通过指定结果工具提交。`;
 }

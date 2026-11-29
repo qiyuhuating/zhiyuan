@@ -1,25 +1,13 @@
-# Reader contract and progression
+# Reader experience and narrative movement
 
-## Opening chapters
+Think about the pleasure of reading this particular work. An opening can draw a reader through a memorable voice, a vivid situation, an irresistible question, a peculiar image, humor, intimacy, danger or sheer beauty. Discover the attraction most natural to the material.
 
-Establish the active story pressure before background explanation takes over. The first mobile screen needs a concrete disturbance, contradiction, risk, or unanswered fact that makes the next sentence necessary. Introduce only the people and rules required for that pressure.
+Build momentum from interest rather than constant intensity. A question becomes compelling because the answer matters to someone; a journey becomes engaging because the world and company are worth experiencing. Let dramatic consequences ripple into small routines and relationships. Interweave the ordinary with the extraordinary when their contrast has emotional force. A quiet chapter can deepen a world or give a later event its meaning.
 
-In chapter two, demonstrate the protagonist's unusual leverage, information, constraint, or capability through a visible use and consequence rather than explanation. By chapter three, make the next short-term objective legible through action. These are craft defaults for commercial serial openings, not authority over a user's chosen literary pace or form.
+Reader interest can arise from fascination with a destructive ambition, an unsettling intelligence, an impossible longing, a terrible discovery or an atmosphere of approaching ruin just as readily as from affection and hope. Follow the emotional logic of that experience. A morally ambiguous decision, a victory with unsettling implications or a tragic outcome can be a satisfying artistic destination in its own right.
 
-## Keep promises visible
+Curiosity thrives when the reader has enough to imagine possibilities. An unexpected development can feel fresh and inevitable in hindsight when it grows out of a character's nature, an overlooked detail, chance or earlier circumstances. Give revelations the space their emotional consequences deserve. A mystery, comic misunderstanding, romantic uncertainty and philosophical reflection invite different rhythms of discovery.
 
-The opening establishes what kind of pleasure, tension, or question the story will repeatedly deliver. Later chapters may vary pace, but they must keep feeding that contract through concrete events. A hook is not maintained by mentioning it; someone must act on evidence, pay a cost, make a choice, or change their understanding.
+Consider the work's larger movement when choosing what to explore next. A thread may grow, rest, intersect with another, change meaning, or quietly recede. Characters can learn new information at different times and understand it differently. Treat established facts, actual knowledge, subjective beliefs and future possibilities as distinct.
 
-## Progress on more than one axis
-
-A useful chapter changes at least one primary axis and one supporting axis: plot position, knowledge, relationship, status, danger, resources, or self-understanding. Quiet chapters still need a durable change. Climaxes need aftermath before the next escalation.
-
-Plan serial movement in short dramatic cycles rather than isolated chapters. A chapter memo should name the immediate action, active reader expectation, payoff or deliberate delay, function of quieter beats, character-choice causality, end-state change, and explicit hook movement. Use only hook ids present in the supplied ledger.
-
-When the user specifies proportions between story lines, realize each active line through scenes, dialogue, action, evidence, or relationship change. Do not satisfy a requested proportion by repeating the percentage in planning prose. In a shared event with several important characters, preserve distinct motives and interpretations without multiplying viewpoints beyond the chosen narrative form.
-
-## Preserve causal ownership
-
-Consequences come from character choices under constraints. Do not solve pressure through coincidence, unexplained competence, or an antagonist becoming careless. When a new fact changes the route, show how it was discovered and why it matters now.
-
-Separate the date an event occurred from the date the protagonist discovers it. If canon places a stocktake, death, transfer or report in the past, stage the discovery of its evidence without moving the event into the present. Before a character opens, moves or alters an important object, preserve its established holder, access rules and visible handoff.
+For a chapter memo, offer the writer an interesting situation, emotional prospect, question or opportunity, along with the relevant continuity. The most promising direction may emerge during drafting.

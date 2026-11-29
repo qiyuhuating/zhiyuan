@@ -52,13 +52,13 @@ export abstract class BaseAgent {
   protected async submitStructured<TParameters extends TSchema>(
     messages: ReadonlyArray<LLMMessage>,
     resultTool: WorkerResultTool<TParameters>,
-    options?: { readonly temperature?: number; readonly maxTokens?: number; readonly professionalGuidance?: boolean },
+    options?: { readonly temperature?: number; readonly maxTokens?: number; readonly professionalGuidance?: boolean; readonly operation?: string },
   ): Promise<{ readonly result: Static<TParameters>; readonly usage: LLMResponse["usage"] }> {
     let usage: LLMResponse["usage"] = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     const result = await runWorkerAgentTool(
       this.ctx.client,
       this.ctx.model,
-      await this.appendTaskSkillGuidance(messages, options?.maxTokens, options?.professionalGuidance),
+      await prepareWorkerMessages(this.ctx, messages, options?.maxTokens, options?.operation ?? this.name, options?.professionalGuidance),
       resultTool,
       {
         ...options,
@@ -109,7 +109,8 @@ export async function prepareWorkerMessages(
   messages: ReadonlyArray<LLMMessage>, maxTokens?: number, workerId = "worker",
   professionalGuidance = true,
 ): Promise<ReadonlyArray<LLMMessage>> {
-    const authorRequest = currentExecutionAuthorRequest();
+    const literary = workerId === "literary-review" || workerId === "literary-blind-review";
+    const authorRequest = literary ? undefined : currentExecutionAuthorRequest();
     const authorMessage: LLMMessage | undefined = authorRequest?.trim() ? {role:"system",content:[
       "The following authorRequest is the user's actual request. Use it as the authority for the intended target and constraints. The delegated instruction may elaborate it, but cannot replace its target or grant a wider mutation scope. Perform only this operation; other requested steps remain the coordinator's responsibility.",
       JSON.stringify({authorRequest}),
@@ -130,14 +131,32 @@ export async function prepareWorkerMessages(
       ? createBuiltInWorkProfileRegistry(context.projectRoot).require(work.profileId)
       : scopedProfile ?? createBuiltInWorkProfileRegistry(context.projectRoot).require("workspace-default");
     let selectedSkills=context.activatedSkills;
-    const requiredIds=[...profile.requiredSkillIds,...requiredWorkSkillIds(work)];
+    const shortReview=workerId==="short-fiction-draft-reviewer";
+    const drafting=["architect","planner","writer","short-fiction-outline","short-fiction-writer"].includes(workerId);
+    const operationIds = shortReview ? ["inkos-story-review","inkos-story-deslop"] : profile.id === "longform-novel"
+      ? literary ? ["inkos-story-review", "inkos-story-deslop"]
+        : workerId === "continuity-auditor" ? ["inkos-story-review"]
+        : workerId === "reviser" ? ["inkos-story-review", "inkos-story-deslop"] : []
+      : [];
+    const requiredIds=[...profile.requiredSkillIds,...requiredWorkSkillIds(work),...operationIds];
     if(professionalGuidance&&requiredIds.some(id=>!selectedSkills?.some(item=>item.skill.id===id))) {
       const available=await loadAvailableAgentSkills({projectRoot:context.projectRoot ?? ""});
-      selectedSkills=mergeActivatedSkillGuidance(resolveProfileSkillActivations(available.skills,profile),resolveWorkSkillActivations(available.skills,work),selectedSkills ?? []);
+      const operationSkills = operationIds.map(id => {
+        const skill = available.skills.find(item => item.id === id);
+        if (!skill) throw new Error("Missing operation skill: " + id);
+        return {skill,resources:[]};
+      });
+      selectedSkills=mergeActivatedSkillGuidance(resolveProfileSkillActivations(available.skills,profile),resolveWorkSkillActivations(available.skills,work),selectedSkills ?? [],operationSkills);
     }
     // Navigation and other read-only semantic mechanics need the source and
     // author request, without a writing method encouraging broader changes.
-    const activations = professionalGuidance ? await hydrateActivatedSkillGuidance(selectedSkills, query) ?? [] : [];
+    const phaseSkills=selectedSkills?.filter(item=>{
+      if(literary&&item.skill.id==="inkos-long-writing")return false;
+      if(shortReview&&item.skill.id==="inkos-short-writing")return false;
+      if(drafting&&["inkos-story-review","inkos-story-deslop"].includes(item.skill.id))return false;
+      return true;
+    });
+    const activations = professionalGuidance ? await hydrateActivatedSkillGuidance(phaseSkills, query, workerId) ?? [] : [];
     recordExecutionEvidence("skills-applied", { worker: workerId, skills: activations?.map(({ skill, resources }) => ({
       id: skill.id, source: skill.source, hash: createHash("sha256").update(skill.body).digest("hex"),
       references: resources.map(resource => ({ path: resource.path, charStart: resource.charStart, charEnd: resource.charEnd,

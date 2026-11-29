@@ -147,7 +147,7 @@ export class PlannerAgent extends BaseAgent {
       {
         name: "submit_chapter_memo",
         label: "Submit chapter memo",
-        description: "Submit the complete semantic chapter plan for host persistence.",
+        description: "Submit a concise provisional orientation for the next chapter; leave unprescribed events open.",
         parameters: ChapterMemoToolSchema,
       },
       { temperature: 0.7, maxTokens: Math.min(8192, this.ctx.client.defaults.maxTokens) },

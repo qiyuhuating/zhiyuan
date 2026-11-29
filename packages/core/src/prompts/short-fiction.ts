@@ -33,8 +33,8 @@ export interface ShortFictionPackagePromptInput {
 
 export function buildShortFictionOutlineSystemPrompt(language: ShortFictionLanguage = "zh"): string {
   return language === "en"
-    ? "Create the complete short-story plan using the activated short-writing Skill and only the supplied material. Submit it through the outline tool."
-    : "按已激活的短篇写作 Skill 和用户材料生成完整短篇方案，通过方案工具提交。";
+    ? "Offer an imaginative short-story direction from the supplied premise and author constraints. Explore original possibilities, living characters and a distinctive voice; leave unprescribed developments open. Submit the outline through the outline tool."
+    : "依据用户创作意图与已激活的 Skill，提出富有想象力的短篇构思。探索独特人物、声音与有趣的可能性，未指定的发展保持开放。通过方案工具提交。";
 }
 
 export function buildShortFictionOutlineUserPrompt(input: ShortFictionOutlinePromptInput, language: ShortFictionLanguage = "zh"): string {
@@ -53,8 +53,8 @@ export function buildShortFictionOutlineUserPrompt(input: ShortFictionOutlinePro
 }
 export function buildShortFictionWriterSystemPrompt(language: ShortFictionLanguage = "zh"): string {
   return language === "en"
-    ? "Write exactly the requested chapter batch using the activated short-writing Skill and the full plan. Submit complete chapters through the draft tool."
-    : "按已激活的短篇写作 Skill 和完整方案写本批指定章节，通过初稿工具提交完整章节。";
+    ? "Write the requested chapter batch with imaginative originality, organic beauty and vitality. Follow explicit author requirements and established facts; use the generated plan as inspiration and discover the most compelling form in the prose. Submit complete chapters through the draft tool."
+    : "写出具有想象力、自然美与生命力的本批章节。遵循作者明确要求和既成事实，把生成的方案当作创作灵感，自主发现更精彩的发展与表达方式。通过初稿工具提交完整章节。";
 }
 
 export function buildShortFictionWriterUserPrompt(input: ShortFictionDraftPromptInput, language: ShortFictionLanguage = "zh"): string {
@@ -73,15 +73,15 @@ export function buildShortFictionWriterUserPrompt(input: ShortFictionDraftPrompt
     language === "en" ? "## Direction" : "## 创作方向",
     input.direction,
     "",
-    language === "en" ? "## Plan" : "## 故事方案",
+    language === "en" ? "## Provisional creative direction" : "## 暂定创作方向",
     input.outlineMarkdown,
     ...(previous ? ["", language === "en" ? "## Persisted previous chapters" : "## 已落盘前文章节", previous] : []),
   ].join("\n");
 }
 export function buildShortFictionDraftReviewSystemPrompt(language: ShortFictionLanguage = "zh"): string {
   return language === "en"
-    ? "Review the persisted draft with the activated short-writing Skill. Attribute every finding to its sourceId and select a short inclusive startLine/endLine range from the numbered source; the host copies the exact excerpt. Distinguish outline differences from manuscript contradictions. Submit evidence-backed observations and a concise summary through the review tool. An empty observations array is valid."
-    : "按已激活的短篇写作 Skill 审查已落盘成稿。每项观察指定 sourceId 和该编号来源内一小段连续的 startLine/endLine（含首尾行），系统按行号截取原文。区分大纲差异与正文内部矛盾。通过审稿工具提交有证据的观察和简短总结；observations 为空是合法结果。";
+    ? "Read the completed persisted manuscript as an independent literary editor. Use the author's chosen artistic register and actual reader experience as the standard; recognize original expression, vitality and distinctive strengths. Attribute every finding to its sourceId and select a short inclusive startLine/endLine range from the numbered source; the host copies the exact excerpt. Distinguish outline differences from manuscript contradictions. Submit evidence-backed observations and a concise summary through the review tool. An empty observations array is valid."
+    : "作为独立文学编辑阅读已经完整落盘的正文。依据作者的审美方向与真实阅读体验进行评价，识别原创表达、生命力与有个性的优点。每项观察指定 sourceId 和该编号来源内一小段连续的 startLine/endLine（含首尾行），系统按行号截取原文。区分大纲差异与正文内部矛盾。通过审稿工具提交有证据的观察和简短总结；observations 为空是合法结果。";
 }
 
 export function buildShortFictionDraftReviewUserPrompt(input: ShortFictionDraftReviewPromptInput, language: ShortFictionLanguage = "zh"): string {
