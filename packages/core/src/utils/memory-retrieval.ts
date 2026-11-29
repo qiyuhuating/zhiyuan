@@ -5,12 +5,14 @@ import {
   HooksStateSchema,
   type ChapterSummaryRow,
   type HookRecord,
+  type CurrentStateState,
 } from "../models/runtime-state.js";
 import {
-  LocalSearchIndex,
   type SearchDocument,
   type SearchHit,
 } from "../retrieval/local-search.js";
+import { StoryCausalGraph } from "../state/causal-graph.js";
+import { searchStoryRanks } from "../retrieval/story-search.js";
 export interface MemorySelection {
   readonly summaries: ReadonlyArray<ChapterSummaryRow>;
   readonly lookupSummaries: ReadonlyArray<ChapterSummaryRow>;
@@ -22,7 +24,7 @@ export interface MemorySelection {
 }
 
 export interface MemoryRetrievalTrace {
-  readonly engine: "sqlite-fts5-bm25";
+  readonly engine: "sqlite-fts5-bm25" | "sqlite-fts5-rrf";
   readonly query: string;
   readonly selectionMode: "semantic" | "complete";
   readonly candidates: ReadonlyArray<{
@@ -71,7 +73,7 @@ export async function prepareMemorySelection(params: {
   readonly bookDir: string;
   readonly chapterNumber: number;
   readonly goal: string;
-  readonly state?: { readonly hooks: { readonly hooks: readonly HookRecord[] }; readonly chapterSummaries: { readonly rows: readonly ChapterSummaryRow[] } };
+  readonly state?: { readonly currentState?: CurrentStateState; readonly hooks: { readonly hooks: readonly HookRecord[] }; readonly chapterSummaries: { readonly rows: readonly ChapterSummaryRow[] } };
 }): Promise<(selector?: MemorySemanticSelector) => Promise<MemorySelection>> {
   const storyDir = join(params.bookDir, "story");
   const stateDir = join(storyDir, "state");
@@ -90,17 +92,27 @@ export async function prepareMemorySelection(params: {
     hooks: searchableHooks,
     volumeSummaries: parsedVolumeSummaries,
   });
-  const searchIndex = new LocalSearchIndex(dbPath);
-  let hits: SearchHit[];
-  try {
-    searchIndex.refreshDocumentScope(STORY_MEMORY_SCOPE, documents);
-    const byId = new Map(documents.map(document => [document.id, document]));
-    hits = searchIndex.searchRanks(retrievalQuery, { scope: STORY_MEMORY_SCOPE, limit: 200 }).flatMap(({ id, score }) => {
-      const document = byId.get(id);
-      return document ? [{ ...document, score }] : [];
-    });
-  } finally {
-    searchIndex.close();
+  const ranks = await searchStoryRanks({path: dbPath, scope: STORY_MEMORY_SCOPE, query: retrievalQuery, documents});
+  const byId = new Map(documents.map(document => [document.id, document]));
+  let hits: SearchHit[] = ranks.flatMap(({id, score}) => {
+    const document = byId.get(id);
+    return document ? [{ ...document, score }] : [];
+  });
+  const graphRanks = hookEvidenceRanks(hits, structuredHooks.hooks, byId, params.chapterNumber);
+  const state=params.state?.currentState;
+  const causalRanks:string[]=[];
+  if(state?.events?.length) {
+    const graph=new StoryCausalGraph(state.events,state.entities??[],state.chapter);
+    const matchedChapters=new Set(hits.filter(hit=>hit.kind==="chapter-summary").slice(0,12).map(hit=>hit.metadata?.chapter));
+    const seeds=state.events.filter(event=>event.sourceChapter<params.chapterNumber&&matchedChapters.has(event.sourceChapter)).map(event=>event.id);
+    for(const event of graph.ancestors(seeds,params.chapterNumber-1)) {
+      const id=summaryDocumentId(event.sourceChapter);
+      if(byId.has(id))causalRanks.push(id);
+    }
+  }
+  if (graphRanks.length || causalRanks.length) {
+    const scores = reciprocalRankFusion([hits.map(hit => hit.id), graphRanks, causalRanks]);
+    hits = scores.map(({ id, score }) => ({ ...byId.get(id)!, score }));
   }
   const hitIds = new Set(hits.map((hit) => hit.id));
   const allCandidates: SearchHit[] = [
@@ -125,7 +137,7 @@ export async function prepareMemorySelection(params: {
       volumeSummaries: parsedVolumeSummaries.filter((_, index) => selectedIds.has(volumeSummaryDocumentId(index))),
       dbPath,
       retrievalTrace: {
-        engine: "sqlite-fts5-bm25",
+        engine: graphRanks.length || causalRanks.length ? "sqlite-fts5-rrf" : "sqlite-fts5-bm25",
         query: retrievalQuery,
         selectionMode: "semantic",
         candidates: allCandidates.map(({ id, kind, source, score }) => ({ id, kind, source, score })),
@@ -136,6 +148,41 @@ export async function prepareMemorySelection(params: {
 }
 
 const STORY_MEMORY_SCOPE = "story-memory";
+
+/** Rank only explicit prerequisite links and their recorded source chapters. */
+function hookEvidenceRanks(hits: readonly SearchHit[], hooks: readonly HookRecord[], candidates: ReadonlyMap<string, SearchDocument>, chapter: number): string[] {
+  const seeds = hits.filter(hit => hit.kind === "hook").map(hit => hit.id.slice("hook:".length));
+  if (!seeds.length) return [];
+  const byId = new Map(hooks.map(hook => [hook.hookId, hook]));
+  const queue = [...seeds], visited = new Set<string>(), ranked = new Set<string>();
+  const add = (id: string) => { if (candidates.has(id)) ranked.add(id); };
+  for (let i = 0; i < queue.length && visited.size < 200; i++) {
+    const id = queue[i]!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const hook = byId.get(id);
+    if (!hook || hook.startChapter >= chapter) continue;
+    add(hookDocumentId(id));
+    if (hook.startChapter > 0) add(summaryDocumentId(hook.startChapter));
+    for (const prerequisite of hook.dependsOn ?? []) queue.push(prerequisite);
+  }
+  return [...ranked];
+}
+
+/** Combine ranks rather than incompatible BM25 and graph scores. */
+function reciprocalRankFusion(rankings: readonly (readonly string[])[]): {id: string; score: number}[] {
+  const scores = new Map<string, number>();
+  for (const ranking of rankings) {
+    const seen = new Set<string>();
+    for (let i = 0; i < ranking.length; i++) {
+      const id = ranking[i]!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      scores.set(id, (scores.get(id) ?? 0) + 1 / (61 + i));
+    }
+  }
+  return [...scores].map(([id, score]) => ({id, score})).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+}
 
 async function selectSemanticCandidateIds(params: {
   readonly selector?: MemorySemanticSelector;

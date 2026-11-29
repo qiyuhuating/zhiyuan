@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory=$true)]
     [string]$NodeDistribution,
-    [string]$Vcvars64
+    [string]$Vcvars64,
+    [switch]$BuildNativeText
 )
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true
@@ -29,6 +30,7 @@ Push-Location $repo
 try {
     npx --yes pnpm@9.15.9 install --frozen-lockfile
     npx --yes pnpm@9.15.9 build
+    if ($BuildNativeText) { & $node scripts/build-native-text-scan.mjs }
     foreach ($dir in @(".desktop-runtime", ".desktop-bundle")) {
         $path = Join-Path $repo $dir
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }

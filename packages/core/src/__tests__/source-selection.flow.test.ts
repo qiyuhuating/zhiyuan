@@ -1,3 +1,4 @@
+import { closeStorySearchWorker } from "../retrieval/story-search.js";
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
@@ -75,7 +76,7 @@ it('keeps the complete source corpus without a model dependency when it fits, an
     const pipelineTrace=JSON.parse(await readFile(join(bookDir,'story/runtime/chapter-0001.trace.json'),'utf8'));
     expect(pipelineTrace.retrieval).toMatchObject({selectionMode:'complete',semanticSelectedIds:[]});
     expect(await state.loadChapterIndex(book.id)).toEqual([]);
-  }finally{vi.restoreAllMocks();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(root,{recursive:true,force:true});}
+  }finally{vi.restoreAllMocks();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await closeStorySearchWorker();await rm(root,{recursive:true,force:true});}
 },20000);
 
 it('selects a source by its bounded candidate number while preserving its exact external identifier',async()=>{
@@ -96,5 +97,5 @@ it('selects a source by its bounded candidate number while preserving its exact 
     const result=await new ComposerAgent({client,model:'fixture',projectRoot:root}).selectOutlineSections({fileName:'notes.md',kind:'current-state',chapterNumber:3,goal:'Select the second observation.',outlineNode:'',language:'en',candidates:sources.map((source,index)=>({source,heading:'Observation '+index,excerpt:'Source evidence '+index}))});
     expect(result).toEqual([sources[1]]);
     expect(calls).toBe(2);
-  }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(root,{recursive:true,force:true});}
+  }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await closeStorySearchWorker();await rm(root,{recursive:true,force:true});}
 },15000);

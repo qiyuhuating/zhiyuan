@@ -70,5 +70,27 @@ it("executes an approved dependency graph and recovers a committed write without
     expect(rejected.tasks[0]?.receipt).toBeNull();
     expect(rejected.tasks[0]?.evidence).toContain("Goal input revision changed");
     expect((await loadWorkManifest(root,"script")).artifacts[0]!.revisions.length).toBe(revisionCount);
+    const current=(await loadWorkManifest(root,"script")).artifacts[0]!.currentRevisionId!;
+    const interrupted:GoalPlan={...plan,id:"goal-interrupted-read",sessionId:"session-replan",nodes:[plan.nodes[0]!]};
+    goals.create(interrupted);runtime.approve(interrupted.id);
+    const attempt=goals.claimNext(interrupted.id)!;
+    const reset=await runtime.recover(interrupted.id,"read",async()=>"Unexpected receipt");
+    expect(reset.status).toBe("paused");
+    expect(reset.tasks[0]).toMatchObject({status:"pending",attempts:1,attemptId:null});
+    const scope={sessionId:"session-replan",profileId:"script",workId:"script"};
+    const revised={...interrupted.nodes[0]!,parameters:{artifactId:artifact.id,revisionId:current},inputs:[{...input,revisionId:current}]};
+    expect(()=>goals!.revisePending(interrupted.id,[revised],{...scope,workId:"other"})).toThrow();
+    const replan=goals.revisePending(interrupted.id,[revised],scope);
+    expect(replan.status).toBe("draft");
+    expect(goals.claimNext(interrupted.id)).toBeUndefined();
+    expect(()=>runtime.approve(interrupted.id,interrupted)).toThrow(/Plan changed/);
+    runtime.approve(interrupted.id,replan.plan);
+    const done=await runtime.runNext(interrupted.id,async({result})=>{
+      expect(result.content).toContain("Revised");
+      return "Updated source verified";
+    });
+    expect(done.status).toBe("completed");
+    expect(done.tasks[0]).toMatchObject({attempts:2,status:"committed"});
+    expect(done.tasks[0]!.attemptId).not.toBe(attempt.attemptId);
   } finally { goals?.close();episodes?.close();await rm(root,{recursive:true,force:true}); }
 });

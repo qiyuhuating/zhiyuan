@@ -1,3 +1,5 @@
+import { projectRuntimeAdmission } from "../pipeline/runtime-admission.js";
+import { performance } from "node:perf_hooks";
 import { withWorkMutationScope, runInWorkMutationQueue } from "../utils/work-mutation-scope.js";
 import { StateManager } from "../state/manager.js";
 import { withExecutionEvidence } from "./execution-evidence.js";
@@ -19,7 +21,7 @@ import { CreativeEpisodeStore } from "./episode-store.js";
 import { WorkProfileRegistry } from "./profile-registry.js";
 import type { GoalInputVersion } from "./goal-store.js";
 import { loadWorkManifest } from "./work-store.js";
-import { readArtifactRevision } from "./artifact-reader.js";
+import { verifyArtifactRevision } from "./artifact-reader.js";
 
 export type ActionRequestSource = "agent" | "explicit";
 export type AgentExecutionMode = "chat" | "plan";
@@ -164,13 +166,20 @@ export class CreativeHarnessRuntime {
           input.parameters,
         ), input.handle.profile, input.handle.work, input.handle.authorRequest, input.handle.baselineWork);
       };
-      const result = action.risk === "read" || !input.handle.work || action.managesWorkLock
-        ? await invoke()
-        : await runInWorkMutationQueue(
+      const execute = () => action.risk === "read" || !input.handle.work || action.managesWorkLock
+        ? invoke()
+        : runInWorkMutationQueue(
             `${this.projectRoot}\0${input.handle.work.id}`,
             () => withWorkMutationScope(this.projectRoot, input.handle.work!.id,
               () => new StateManager(this.projectRoot).acquireBookLock(input.handle.work!.id), invoke),
           );
+      const result=await projectRuntimeAdmission(this.projectRoot).executeValue({
+        priority: input.handle.mode==="goal"?2:1,
+        domain: action.risk==="read"||action.managesWorkLock?"action:"+actionExecutionId:"work:"+(input.handle.work?.id??"project"),
+        deadline: performance.now()+(input.handle.mode==="goal"?60_000:5_000),
+        signal: input.signal??new AbortController().signal,
+        run:execute,
+      });
       const episodeWorkId = bindCreatedWork(this.episodes, input.handle, result);
       if (input.signal?.aborted) {
         this.episodes.append({ episodeId: input.handle.episode.id, workId: episodeWorkId,
@@ -260,6 +269,6 @@ export async function assertGoalInputVersions(projectRoot: string, inputs: Reado
     if (work.artifacts.find(artifact => artifact.id === input.artifactId)?.currentRevisionId !== input.revisionId) {
       throw Object.assign(new Error("Goal input revision changed: " + input.workId + "/" + input.artifactId), { code: "GOAL_INPUT_REVISION_CONFLICT" });
     }
-    await readArtifactRevision({projectRoot,...input});
+    await verifyArtifactRevision({projectRoot,...input});
   }
 }

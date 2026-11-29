@@ -96,10 +96,22 @@ export const CurrentStateFactSchema = z.object({
 
 export type CurrentStateFact = z.infer<typeof CurrentStateFactSchema>;
 
+const CausalEventInputSchema = z.object({
+  id: EntityIdSchema,
+  description: z.string().trim().min(1),
+  evidence: z.string().trim().min(1),
+  participants: z.array(EntityIdSchema),
+  causes: z.array(z.object({eventId:EntityIdSchema,evidence:z.string().trim().min(1)}).strict()),
+}).strict();
+export type CausalEventInput = z.infer<typeof CausalEventInputSchema>;
+export const CausalEventSchema = CausalEventInputSchema.extend({sourceChapter:z.number().int().min(1)});
+export type CausalEvent = z.infer<typeof CausalEventSchema>;
+
 export const CurrentStateStateSchema = z.object({
   chapter: z.number().int().min(0),
   facts: z.array(CurrentStateFactSchema),
   entities: z.array(StoryEntitySchema).optional(),
+  events: z.array(CausalEventSchema).optional(),
 }).strict();
 
 export type CurrentStateState = z.infer<typeof CurrentStateStateSchema>;
@@ -154,6 +166,7 @@ export const RuntimeStateDeltaSchema = z.object({
   chapter: z.number().int().min(1),
   factOps: StateFactOpsSchema,
   entityOps: z.array(StoryEntityInputSchema).optional(),
+  eventOps: z.array(CausalEventInputSchema).optional(),
   hookOps: HookOpsSchema,
   newHookCandidates: z.array(NewHookCandidateSchema),
   chapterSummary: ChapterSummaryRowSchema.optional(),

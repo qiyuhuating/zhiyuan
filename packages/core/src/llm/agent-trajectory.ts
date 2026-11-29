@@ -64,6 +64,11 @@ export function runAsWorkflowTrajectory<T>(task: () => T): T {
   return runWithAgentTrajectoryRole("workflow", task);
 }
 
+export function modelAdmissionPriority(): 0|1|2 {
+  const role=trajectoryStorage.getStore()?.agentRole;
+  return role==="main"?0:role==="workflow"?2:1;
+}
+
 export function beginAgentModelCall(): AgentModelCallTrace | undefined {
   const current = trajectoryStorage.getStore();
   if (!current) return undefined;

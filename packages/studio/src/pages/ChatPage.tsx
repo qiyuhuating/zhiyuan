@@ -18,6 +18,7 @@ import {
   ReasoningTrigger,
   ReasoningContent,
 } from "../components/ai-elements/reasoning";
+import { GoalApprovalPanel } from "../components/chat/GoalApprovalPanel";
 import { ChatMessage } from "../components/chat/ChatMessage";
 import { QuickActions } from "../components/chat/QuickActions";
 import { ToolExecutionSteps, type ProposedActionDetails } from "../components/chat/ToolExecutionSteps";
@@ -859,6 +860,7 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, mode = act
           </button>
         </div>
       ) : null}
+      {activeSessionId && <GoalApprovalPanel key={activeSessionId} sessionId={activeSessionId} isZh={isZh} />}
       {/* Message scroll area */}
       <div
         ref={scrollRef}

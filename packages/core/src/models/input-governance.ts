@@ -55,7 +55,7 @@ export const ChapterTraceSchema = z.object({
     budgetTokens: z.number().int().nonnegative(),
   }).strict().optional(),
   retrieval: z.object({
-    engine: z.literal("sqlite-fts5-bm25"),
+    engine: z.enum(["sqlite-fts5-bm25", "sqlite-fts5-rrf"]),
     query: z.string(),
     selectionMode: z.enum(["semantic", "complete"]),
     candidates: z.array(z.object({

@@ -1,3 +1,4 @@
+import { withStorySearchIndexReleased } from "../retrieval/story-search.js";
 import { ownsWorkMutation } from "../utils/work-mutation-scope.js";
 import { readFile, writeFile, mkdir, readdir, rm, stat, unlink, open } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -663,14 +664,14 @@ export class StateManager {
     for (const file of ["memory.db", "memory.db-shm", "memory.db-wal"]) {
       deletes.add(join("story", file));
     }
-    await commitAtomicFileSet({
+    await withStorySearchIndexReleased(join(bookDir,"story","memory.db"),()=>commitAtomicFileSet({
       rootDir: bookDir,
       writes: [
         ...restore.writes,
         { relativePath: join("chapters", "index.json"), content: `${JSON.stringify(kept, null, 2)}\n` },
       ],
       deletes: [...deletes],
-    });
+    }));
     return discarded;
   }
 

@@ -1,4 +1,5 @@
 import { PipelineRunner } from "./runner.js";
+import { projectRuntimeAdmission, type RuntimeAdmissionQueue } from "./runtime-admission.js";
 import type { PipelineConfig } from "./runner.js";
 import { StateManager } from "../state/manager.js";
 import { setTimeout as delay } from "node:timers/promises";
@@ -33,6 +34,7 @@ export class Scheduler {
   private readonly state: StateManager;
   private readonly config: SchedulerConfig;
   private readonly tasks: ScheduledTask[];
+  private readonly admission: RuntimeAdmissionQueue;
   private timer?: ReturnType<typeof setTimeout>;
   private controller?: AbortController;
   private readonly inFlight = new Set<Promise<void>>();
@@ -47,6 +49,7 @@ export class Scheduler {
     this.config = config;
     this.pipeline = new PipelineRunner(config);
     this.state = new StateManager(config.projectRoot);
+    this.admission = projectRuntimeAdmission(config.projectRoot);
     this.log = config.logger?.child("scheduler");
     this.tasks = [
       { name: "scheduler", intervalMs: this.cronToMs(config.writeCron), due: Infinity, run: signal => this.runWriteCycle(signal) },
@@ -156,7 +159,7 @@ export class Scheduler {
     if (signal.aborted || !selected.length) return;
     this.lastBookId = selected[selected.length - 1];
     // Keep the cycle bounded by the configured admission limit.
-    const settled = await Promise.allSettled(selected.map(id => this.processBook(id, signal)));
+    const settled = await Promise.allSettled(selected.map(id => this.admission.submit({priority: 2, domain: "work:" + id, deadline: performance.now() + this.tasks[0]!.intervalMs, signal, run: () => this.processBook(id, signal)})));
     for (const result of settled) {
       if (result.status === "rejected" && !signal.aborted) this.config.onError?.("scheduler", result.reason as Error);
     }
@@ -227,7 +230,7 @@ export class Scheduler {
   }
 
   private async runRadarScan(signal: AbortSignal): Promise<void> {
-    await this.pipeline.runWithAbortSignal(signal, () => this.pipeline.runRadar());
+    await this.admission.submit({priority: 3, domain: "radar", deadline: performance.now() + this.tasks[1]!.intervalMs, signal, run: async () => { await this.pipeline.runWithAbortSignal(signal, () => this.pipeline.runRadar()); }});
   }
 
   private async readChapterContent(bookDir: string, chapterNumber: number): Promise<string> {

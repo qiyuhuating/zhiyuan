@@ -12,6 +12,7 @@ export const GoalInputVersionSchema = z.object({
 const GoalNodeSchema = z.object({
   id: HarnessIdSchema,
   dependsOn: z.array(HarnessIdSchema),
+  priority: z.number().int().min(-100).max(100).optional(),
   capabilityId: HarnessIdSchema,
   actionId: HarnessIdSchema,
   risk: ActionRiskSchema,
@@ -25,6 +26,7 @@ const GoalNodeSchema = z.object({
 export const GoalPlanSchema = z.object({
   id: HarnessIdSchema,
   goal: z.string().trim().min(1),
+  sessionId: HarnessIdSchema.optional(),
   profileId: HarnessIdSchema,
   workId: WorkResourceIdSchema.nullable(),
   maxDurationMs: z.number().int().min(1).max(2_147_483_647),
@@ -167,28 +169,69 @@ export class GoalStore {
     return {plan,status:row.status,deadline:row.deadline,tasks:plan.nodes.map(node => tasks.get(node.id) ?? conflict("Goal task inventory is incomplete."))};
   }
 
-  approve(id: string, now = Date.now()): GoalSnapshot {
+  list(sessionId: string, limit = 20): GoalSnapshot[] {
+    return this.transaction(() => {
+      const rows = this.db.prepare("SELECT id FROM runtime_goals WHERE json_extract(plan_json,'$.sessionId')=? ORDER BY created_at DESC LIMIT ?").all(sessionId,Math.min(100,Math.max(1,limit))) as {id:string}[];
+      return rows.map(row=>this.snapshot(row.id));
+    }, "BEGIN");
+  }
+
+  appendDraftNodes(id: string, nodes: GoalNode[], sessionId: string, scope?: Pick<GoalPlan,"profileId"|"workId">): GoalSnapshot {
+    return this.transaction(() => {
+      const snapshot = this.snapshot(id);
+      if (!nodes.length || snapshot.plan.sessionId !== sessionId || (scope && (scope.profileId!==snapshot.plan.profileId || scope.workId!==snapshot.plan.workId)) || !["draft","paused"].includes(snapshot.status) ||
+        snapshot.tasks.some(task=>["running","verifying","paused"].includes(task.status)))
+        return conflict("Only a quiescent draft or paused goal may be extended.");
+      const plan = GoalPlanSchema.parse({...snapshot.plan,nodes:[...snapshot.plan.nodes,...nodes]});
+      const insert = this.db.prepare("INSERT INTO runtime_goal_tasks(goal_id,id,status) VALUES(?,?,'pending')");
+      for (const node of nodes) insert.run(id,node.id);
+      this.db.prepare("UPDATE runtime_goals SET plan_json=?,status='draft' WHERE id=?").run(JSON.stringify(plan),id);
+      this.event(id,"extended-reapproval-required");
+      return this.snapshot(id);
+    });
+  }
+
+  requestPause(id: string): GoalSnapshot {
+    return this.transaction(() => {
+      if (this.snapshot(id).status !== "approved") return conflict("Only approved goals may be paused.");
+      this.db.prepare("UPDATE runtime_goals SET status='paused' WHERE id=?").run(id);
+      this.event(id,"pause-requested");
+      return this.snapshot(id);
+    });
+  }
+
+  approve(id: string, now = Date.now(), expectedPlan?: GoalPlan): GoalSnapshot {
     return this.transaction(() => {
       const snapshot = this.snapshot(id);
       if (snapshot.status !== "draft") return conflict("Only a draft plan can be approved.");
-      this.db.prepare("UPDATE runtime_goals SET status='approved',deadline=? WHERE id=?").run(now+snapshot.plan.maxDurationMs,id);
+      if (expectedPlan && JSON.stringify(GoalPlanSchema.parse(expectedPlan)) !== JSON.stringify(snapshot.plan)) return conflict("Plan changed; review it again.");
+      const deadline = snapshot.deadline ?? now+snapshot.plan.maxDurationMs;
+      if (deadline <= now) return conflict("Goal duration exhausted.");
+      this.db.prepare("UPDATE runtime_goals SET status='approved',deadline=? WHERE id=?").run(deadline,id);
       this.event(id,"approved");
       return this.snapshot(id);
     });
   }
 
-  claimNext(id: string, now = Date.now()): GoalClaim | undefined {
+  claimNext(id: string, now = Date.now(), concurrency = 1): GoalClaim | undefined {
     return this.transaction(() => {
       const snapshot = this.snapshot(id);
       if (snapshot.status !== "approved") return undefined;
-      if (snapshot.tasks.some(task => task.status === "running" || task.status === "verifying")) return undefined;
+      const active = snapshot.tasks.filter(task=>task.status==="running" || task.status==="verifying");
+      if (active.length >= Math.min(4,Math.max(1,concurrency))) return undefined;
+      if (active.some(task=>snapshot.plan.nodes.find(node=>node.id===task.id)!.risk!=="read")) return undefined;
       if (snapshot.deadline === null || snapshot.deadline <= now) {
         this.db.prepare("UPDATE runtime_goals SET status='paused' WHERE id=?").run(id);
         return undefined;
       }
       const committed = new Set(snapshot.tasks.filter(task=>task.status==="committed").map(task=>task.id));
-      const node = snapshot.plan.nodes.find((candidate,i) => snapshot.tasks[i]!.status==="pending" && candidate.dependsOn.every(dep=>committed.has(dep)));
-      if (!node) return undefined;
+      let node: GoalNode | undefined;
+      for (let i=0;i<snapshot.plan.nodes.length;i++) {
+        const candidate=snapshot.plan.nodes[i]!;
+        if (snapshot.tasks[i]!.status!=="pending" || !candidate.dependsOn.every(dep=>committed.has(dep))) continue;
+        if (!node || (candidate.priority??0)>(node.priority??0)) node=candidate;
+      }
+      if (!node || (active.length && node.risk!=="read")) return undefined;
       const task = snapshot.tasks.find(t=>t.id===node.id)!;
       if (task.attempts >= node.maxAttempts) return conflict("Task attempt budget exhausted.");
       const attemptId = randomUUID(), episodeId = "goal-"+attemptId;
@@ -244,6 +287,42 @@ export class GoalStore {
       this.db.prepare("UPDATE runtime_goal_tasks SET status='pending',evidence=? WHERE goal_id=? AND id=?").run(evidence,goalId,nodeId);
       this.event(goalId,"reconciled-retry",nodeId,attemptId,evidence);
       this.db.prepare("UPDATE runtime_goals SET status='approved' WHERE id=?").run(goalId);
+    });
+  }
+
+  /** A failed read with no authoritative receipt can be reset without replaying a mutation. */
+  resetInterruptedRead(goalId: string, nodeId: string, attemptId: string): GoalSnapshot {
+    return this.transaction(() => {
+      const snapshot=this.snapshot(goalId);
+      const node=snapshot.plan.nodes.find(n=>n.id===nodeId);
+      const task=snapshot.tasks.find(t=>t.id===nodeId);
+      if (!node || node.risk!=="read" || !task || task.attemptId!==attemptId || task.receipt ||
+          !["paused","running"].includes(task.status) || !["approved","paused"].includes(snapshot.status) ||
+          task.attempts>=node.maxAttempts || snapshot.deadline===null || snapshot.deadline<=Date.now())
+        return conflict("Interrupted read cannot be reset within its approved budget.");
+      this.db.prepare("UPDATE runtime_goal_tasks SET status='pending',attempt_id=NULL,episode_id=NULL WHERE goal_id=? AND id=?").run(goalId,nodeId);
+      this.db.prepare("UPDATE runtime_goals SET status='paused' WHERE id=?").run(goalId);
+      this.event(goalId,"read-reset",nodeId,attemptId,"No completed read receipt; retry within original approval.");
+      return this.snapshot(goalId);
+    });
+  }
+
+  /** Replan unstarted tasks, retaining committed tasks and every previous attempt in the audit log. */
+  revisePending(id: string, nodes: GoalNode[], scope: {sessionId:string;profileId:string;workId:string|null}, expected?: GoalSnapshot, reason?:string): GoalSnapshot {
+    return this.transaction(() => {
+      const snapshot=this.snapshot(id);
+      if (snapshot.plan.sessionId!==scope.sessionId || snapshot.plan.profileId!==scope.profileId || snapshot.plan.workId!==scope.workId ||
+          !["draft","paused"].includes(snapshot.status) || snapshot.tasks.some(task=>["running","verifying","paused"].includes(task.status)))
+        return conflict("Replanning requires a quiescent goal in the same scope.");
+      if(expected&&JSON.stringify(snapshot)!==JSON.stringify(expected)) return conflict("Goal changed during replanning.");
+      const pending=new Map(snapshot.tasks.filter(task=>task.status==="pending").map(task=>[task.id,task]));
+      const replacements=new Map(nodes.map(node=>[node.id,node]));
+      if (!nodes.length || replacements.size!==nodes.length || nodes.some(node=>!pending.has(node.id) || pending.get(node.id)!.attempts>=node.maxAttempts))
+        return conflict("Only pending tasks within their attempt budgets may be revised.");
+      const plan=GoalPlanSchema.parse({...snapshot.plan,nodes:snapshot.plan.nodes.map(node=>replacements.get(node.id)??node)});
+      this.db.prepare("UPDATE runtime_goals SET plan_json=?,status='draft' WHERE id=?").run(JSON.stringify(plan),id);
+      this.event(id,"replanned-reapproval-required",undefined,undefined,JSON.stringify({nodes:nodes.map(node=>node.id),reason}));
+      return this.snapshot(id);
     });
   }
 

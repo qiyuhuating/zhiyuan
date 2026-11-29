@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Agent } from "@mariozechner/pi-agent-core";
 import { preserveToolArgumentTypes } from "./tool-arguments.js";
+import { createGoalProposalTool } from "./goal-proposal-tool.js";
 import { ToolResultArchive } from "./tool-result-archive.js";
 import { createTurnCompletionTool, TurnArtifactDeliveries, TURN_COMPLETION_GUIDANCE, TURN_COMPLETION_TOOL, type TurnCompletion } from "./turn-completion.js";
 import type { AgentEvent, AgentMessage } from "@mariozechner/pi-agent-core";
@@ -1129,6 +1130,7 @@ async function runAgentSessionUnlocked(
     const systemPrompt = [baseSystemPrompt, TURN_COMPLETION_GUIDANCE, planGuidance, config.backgroundTaskContext]
       .filter(Boolean).join("\n\n");
     const tools = [...visibleTools,
+          ...(!confirmedCapabilityAction && !entryCreation && actionSource === "free-text" ? [createGoalProposalTool({projectRoot,sessionId,profileId,workId})] : []),
           ...(visibleTools.some(tool => tool.name === "workspace__read" || tool.name === "workspace__retrieve_material") ? [toolArchive.tool()] : []),
           createTurnCompletionTool({
           state: () => cached ?? { activeActions: 0, hasDelivery: false, deliveryFailed: false },
@@ -1140,7 +1142,7 @@ async function runAgentSessionUnlocked(
     const historyIdentity = createHash("sha256").update(JSON.stringify({
       model: model.id, provider: model.provider, api: model.api, baseUrl: model.baseUrl,
       profile: profileId, work: workId, sessionKind, language, budget: budgetTokens, executionMode,
-      promptVersion: 4,
+      promptVersion: 5,
     })).digest("hex");
     const checkpointStore = new ConversationCheckpointStore(projectRoot,sessionId,historyIdentity);
     const recoveryIdentity = createHash("sha256").update(JSON.stringify({historyIdentity,canReadArchives,compat:model.compat})).digest("hex");

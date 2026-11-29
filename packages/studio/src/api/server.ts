@@ -134,6 +134,8 @@ import {
   listWorkManifests,
   loadWorkManifest,
   CreativeEpisodeStore,
+  CreativeHarnessRuntime, GoalStore, GoalRuntime, GoalPlanSchema, buildProductionCapabilityRegistry, withStorySearchIndexReleased, createGoalSemanticVerifier, proposeGoalReplan,
+  type GoalPlan,
   filmLLMDepsFromClient,
   applyGraphDelta,
   loadStoryGraph,
@@ -2632,6 +2634,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     if (error instanceof LLMConfigurationError) {
       return c.json({ error: { code: "LLM_CONFIG_ERROR", message: error.message } }, 400);
     }
+    const goalErrorCode=(error as {code?:unknown}).code;
+    if(new URL(c.req.url).pathname.startsWith("/api/v1/goals/") && typeof goalErrorCode==="string" && goalErrorCode.startsWith("GOAL_")){
+      return c.json({error:{code:goalErrorCode,message:error.message}},409);
+    }
     console.error("[studio] Unexpected server error", { method: c.req.method, path: new URL(c.req.url).pathname, aborted: c.req.raw.signal.aborted }, error);
     return c.json(
       { error: { code: "INTERNAL_ERROR", message: "Unexpected server error." } },
@@ -2831,6 +2837,101 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const store = new CreativeEpisodeStore(join(root, ".inkos", "harness.sqlite"));
     try { return c.json({ episode: store.requireEpisode(c.req.param("id")), events: store.listEvents(c.req.param("id")) }); }
     finally { store.close(); }
+  });
+
+  // Goals are proposed by Pi, but only the trusted Studio HTTP surface may approve or run them.
+  const activeGoals = new Set<string>();
+  const openGoals = () => new GoalStore(join(root, ".inkos", "goals.sqlite"));
+  async function withGoals<T>(operation: (store: GoalStore) => T | Promise<T>): Promise<T> {
+    const store = openGoals();
+    try { return await operation(store); } finally { store.close(); }
+  }
+  async function withGoalRuntime<T>(store: GoalStore, plan: GoalPlan, operation: (runtime: GoalRuntime, config:PipelineConfig) => T | Promise<T>,requireApiKey=true): Promise<T> {
+    const work = plan.workId ? await loadWorkManifest(root, plan.workId) : null;
+    const profiles = createBuiltInWorkProfileRegistry(root);
+    if (work && work.profileId !== plan.profileId) throw new ApiError(409,"GOAL_PROFILE_CHANGED","Work profile changed.");
+    const config=await buildPipelineConfig({bookIdForSettings:plan.workId ?? undefined,currentConfig:await loadCurrentProjectConfig({requireApiKey})});
+    const pipeline = new PipelineRunner(config);
+    const registry = buildProductionCapabilityRegistry({
+      pipeline, projectRoot: root, sessionId: plan.sessionId ?? plan.id, profileId: plan.profileId,
+      work, language: cachedConfig.language, playWorldExists:false,
+      sameSessionProposal:false, allowSystemFileRead:false,
+    });
+    const episodes = new CreativeEpisodeStore(join(root,".inkos","harness.sqlite"));
+    try { return await operation(new GoalRuntime(store,new CreativeHarnessRuntime(root,registry,profiles,episodes)),config); }
+    finally { episodes.close(); }
+  }
+  app.get("/api/v1/goals", async c => {
+    const sessionId=c.req.query("sessionId");
+    if (!sessionId) throw new ApiError(400,"GOAL_SESSION_REQUIRED","Session required.");
+    return c.json({goals:await withGoals(store=>store.list(sessionId))});
+  });
+  app.post("/api/v1/goals/:id/approve", async c => {
+    const id=c.req.param("id");
+    const parsed=GoalPlanSchema.safeParse(await c.req.json());
+    if(!parsed.success)throw new ApiError(400,"GOAL_INVALID_PLAN","Invalid goal approval payload.");
+    const expectedPlan=parsed.data;
+    if (expectedPlan.id!==id) throw new ApiError(409,"GOAL_PLAN_MISMATCH","Review the current plan.");
+    return c.json(await withGoals(store=>withGoalRuntime(store,store.require(id).plan,runtime=>runtime.approve(id,expectedPlan),false)));
+  });
+  app.post("/api/v1/goals/:id/run", async c => {
+    const id=c.req.param("id");
+    if (activeGoals.has(id)) throw new ApiError(409,"GOAL_ALREADY_RUNNING","Goal is already running.");
+    activeGoals.add(id);
+    try {
+      return c.json(await withGoals(async store=>{
+        const initial=store.require(id);
+        if (initial.status!=="approved") throw new ApiError(409,"GOAL_NOT_APPROVED","Approve or resume this goal first.");
+        return withGoalRuntime(store,initial.plan,async (runtime,config)=>{
+          const verifyGoal=createGoalSemanticVerifier(root,config.client,config.model);
+          let snapshot=store.require(id);
+          while (snapshot.status==="approved") {
+            const before=snapshot.tasks.filter(task=>task.status==="committed").length;
+            const settled=await Promise.allSettled([runtime.runNext(id,verifyGoal,undefined,2),runtime.runNext(id,verifyGoal,undefined,2)]);
+            const failure=settled.find(item=>item.status==="rejected");
+            if (failure?.status==="rejected") throw failure.reason;
+            snapshot=store.require(id);
+            if (snapshot.tasks.filter(task=>task.status==="committed").length===before) break;
+          }
+          // Automatically propose a new plan only after safe read recovery.
+          // Receipt-bearing or ambiguous writes remain paused for reconciliation.
+          if(snapshot.status==="paused"){
+            const interrupted=snapshot.tasks.filter(t=>t.status==="paused");
+            const safe=interrupted.length>0&&interrupted.every(t=>!t.receipt&&snapshot.plan.nodes.some(n=>n.id===t.id&&n.risk==="read"&&t.attempts<n.maxAttempts));
+            if(safe&&snapshot.plan.sessionId&&snapshot.deadline!==null&&snapshot.deadline>Date.now()){
+              try {
+                for(const task of interrupted) await runtime.recover(id,task.id,verifyGoal,c.req.raw.signal);
+                snapshot=await runtime.replan(id,s=>proposeGoalReplan(root,config.client,config.model,s,c.req.raw.signal),c.req.raw.signal);
+              } catch(error) { console.warn("Goal replan unavailable",id,error instanceof Error?error.message:String(error));snapshot=store.require(id); }
+            }
+          }
+          return snapshot;
+        });
+      }));
+    } finally { activeGoals.delete(id); }
+  });
+  app.post("/api/v1/goals/:id/pause", async c=>c.json(await withGoals(store=>store.requestPause(c.req.param("id")))));
+  app.post("/api/v1/goals/:id/resume", async c=>c.json(await withGoals(store=>{
+    const id=c.req.param("id"); store.resume(id); return store.require(id);
+  })));
+  app.post("/api/v1/goals/:id/replan",async c=>{
+    const id=c.req.param("id");
+    if(activeGoals.has(id))throw new ApiError(409,"GOAL_ACTIVE","Wait for active goal execution.");
+    activeGoals.add(id);
+    try{return c.json(await withGoals(store=>withGoalRuntime(store,store.require(id).plan,(runtime,config)=>runtime.replan(id,s=>proposeGoalReplan(root,config.client,config.model,s,c.req.raw.signal),c.req.raw.signal))));}
+    finally{activeGoals.delete(id);}
+  });
+  app.post("/api/v1/goals/:id/cancel", async c=>c.json(await withGoals(store=>{
+    const id=c.req.param("id");
+    if (activeGoals.has(id)) throw new ApiError(409,"GOAL_ACTIVE","Pause the goal and wait for active tasks before cancelling.");
+    store.cancel(id); return store.require(id);
+  })));
+  app.post("/api/v1/goals/:id/recover/:nodeId", async c=>{
+    const id=c.req.param("id"), nodeId=c.req.param("nodeId");
+    if (activeGoals.has(id)) throw new ApiError(409,"GOAL_ACTIVE","Goal has active execution.");
+    activeGoals.add(id);
+    try { return c.json(await withGoals(store=>withGoalRuntime(store,store.require(id).plan,(runtime,config)=>runtime.recover(id,nodeId,createGoalSemanticVerifier(root,config.client,config.model))))); }
+    finally { activeGoals.delete(id); }
   });
 
   app.get("/api/v1/profiles", async (c) => c.json({ profiles: createBuiltInWorkProfileRegistry(root).list() }));
@@ -5812,7 +5913,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const bookDir = state.bookDir(id);
     try {
       const { rm } = await import("node:fs/promises");
-      await rm(bookDir, { recursive: true, force: true });
+      await withStorySearchIndexReleased(join(bookDir,"story","memory.db"),()=>rm(bookDir, { recursive: true, force: true }));
       broadcast("book:deleted", { bookId: id });
       return c.json({ ok: true, bookId: id });
     } catch (e) {

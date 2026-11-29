@@ -1,0 +1,20 @@
+import {expect,it} from "vitest";
+import {StoryCausalGraph,verifyCausalEvidence} from "../state/causal-graph.js";
+import {applyRuntimeStateDelta,type RuntimeStateSnapshot} from "../state/state-reducer.js";
+import type {CausalEventInput,RuntimeStateDelta} from "../models/runtime-state.js";
+const empty:RuntimeStateSnapshot={manifest:{schemaVersion:2,language:"en",lastAppliedChapter:0,projectionVersion:1},currentState:{chapter:0,facts:[]},hooks:{hooks:[]},chapterSummaries:{rows:[]}};
+const event=(id:string,causes:string[]=[]):CausalEventInput=>({id,description:id,evidence:id,participants:[],causes:causes.map(eventId=>({eventId,evidence:"because "+eventId}))});
+const delta=(chapter:number,eventOps:CausalEventInput[]):RuntimeStateDelta=>({chapter,eventOps,factOps:{upsert:[],expire:[]},hookOps:{upsert:[],mention:[],resolve:[],defer:[]},newHookCandidates:[]});
+it("retains evidence and resolves a multi-chapter causal chain without inventing edges",()=>{
+  const first=applyRuntimeStateDelta({snapshot:empty,delta:delta(1,[event("storm")])});
+  const second=applyRuntimeStateDelta({snapshot:first,delta:delta(2,[event("flood",["storm"])])});
+  const third=applyRuntimeStateDelta({snapshot:second,delta:delta(3,[event("escape",["flood"])])});
+  const graph=new StoryCausalGraph(third.currentState.events!,[],3);
+  expect(graph.issues).toEqual([]);
+  expect(graph.ancestors(["escape"],3).map(e=>e.id)).toEqual(["escape","flood","storm"]);
+  expect(graph.ancestors(["escape"],2)).toEqual([]);
+  expect(()=>verifyCausalEvidence([event("flood",["storm"])],"flood occurred because storm")).not.toThrow();
+  expect(()=>verifyCausalEvidence([event("flood",["storm"])],"flood occurred")).toThrow(/Missing causal evidence/);
+  expect(()=>applyRuntimeStateDelta({snapshot:third,allowReapply:true,delta:delta(3,[event("escape",["missing"])])})).toThrow(/invalid_causal_edge/);
+  expect(()=>applyRuntimeStateDelta({snapshot:empty,delta:delta(1,[event("a",["b"]),event("b",["a"])])})).toThrow(/causal_cycle/);
+});

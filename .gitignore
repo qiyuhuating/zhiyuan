@@ -48,3 +48,6 @@ storyboards/
 translations/
 inkos.json
 CLAUDE.md
+
+/packages/core/native/*.node
+/packages/core/native/*.node.tmp

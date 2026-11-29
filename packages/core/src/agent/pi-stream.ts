@@ -1,3 +1,5 @@
+import { admitModelCall } from "../pipeline/runtime-admission.js";
+import { modelAdmissionPriority } from "../llm/agent-trajectory.js";
 import { recordExecutionEvidence } from "../harness/execution-evidence.js";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
@@ -30,7 +32,30 @@ import { fetchWithProxy } from "../utils/proxy-fetch.js";
  * agents. Pi keeps native tool calls; InkOS adds context guards, trajectory
  * headers, cancellation, and stream deadlines around the request.
  */
-export function guardedPiStream<TApi extends Api>(
+function validateModelContext(model:Model<Api>,context:Context,options?:SimpleStreamOptions) {
+  assertWithinContextWindow({piModel:model,model:model.id,estimatedInputTokens:estimatePiContextTokens(context),
+    reservedOutputTokens:Number.isFinite(options?.maxTokens)?options!.maxTokens!:Number.isFinite(model.maxTokens)?model.maxTokens:4096});
+}
+function scheduleModelStream<TApi extends Api>(model:Model<TApi>,context:Context,options:SimpleStreamOptions|undefined,start:()=>AssistantMessageEventStream):AssistantMessageEventStream {
+  validateModelContext(model,context,options);
+  const output=createAssistantMessageEventStream();
+  const queuedAt=performance.now();
+  void admitModelCall(modelAdmissionPriority(),options?.signal,async()=>{
+    recordExecutionEvidence("model-admitted",{waitMs:performance.now()-queuedAt,model:model.id});
+    const source=start();
+    for await(const event of source)output.push(event);
+  }).catch(error=>{
+    const message=emptyAssistantMessage(model);
+    message.stopReason=options?.signal?.aborted?"aborted":"error";
+    message.errorMessage=error instanceof Error?error.message:String(error);
+    output.push({type:"error",reason:message.stopReason,error:message});
+  }).finally(()=>output.end());
+  return output;
+}
+export function guardedPiStream<TApi extends Api>(model:Model<TApi>,context:Context,options?:SimpleStreamOptions,emptyRetries=1,deadlineOptions?:StreamDeadlineOptions):AssistantMessageEventStream {
+  return scheduleModelStream(model,context,options,()=>guardedPiStreamNow(model,context,options,emptyRetries,deadlineOptions));
+}
+function guardedPiStreamNow<TApi extends Api>(
   model: Model<TApi>,
   context: Context,
   options?: SimpleStreamOptions,
@@ -87,7 +112,7 @@ export function guardedPiStream<TApi extends Api>(
     }),
     options?.signal,
     deadlineOptions,
-  ), emptyRetries > 0 && !options?.signal?.aborted ? () => guardedPiStream(model, context, options, emptyRetries - 1, deadlineOptions) : undefined,
+  ), emptyRetries > 0 && !options?.signal?.aborted ? () => guardedPiStreamNow(model, context, options, emptyRetries - 1, deadlineOptions) : undefined,
   (options as SimpleStreamOptions & { toolChoice?: unknown } | undefined)?.toolChoice);
 }
 
@@ -96,14 +121,17 @@ export function guardedPiStream<TApi extends Api>(
  * The Agent and tool loop remain Pi-owned; this only changes the HTTP mode for
  * providers whose streaming endpoint is unavailable or unreliable.
  */
-export function guardedPiNonStreaming<TApi extends Api>(
+export function guardedPiNonStreaming<TApi extends Api>(model:Model<TApi>,context:Context,options?:SimpleStreamOptions,proxyUrl?:string,emptyRetries=1):AssistantMessageEventStream {
+  return scheduleModelStream(model,context,options,()=>guardedPiNonStreamingNow(model,context,options,proxyUrl,emptyRetries));
+}
+function guardedPiNonStreamingNow<TApi extends Api>(
   model: Model<TApi>,
   context: Context,
   options?: SimpleStreamOptions,
   proxyUrl?: string,
   emptyRetries = 1,
 ): AssistantMessageEventStream {
-  if (model.api !== "openai-completions") return guardedPiStream(model, context, options);
+  if (model.api !== "openai-completions") return guardedPiStreamNow(model, context, options);
   const reservedOutputTokens = Number.isFinite(options?.maxTokens)
     ? options!.maxTokens!
     : Number.isFinite(model.maxTokens)
@@ -179,7 +207,7 @@ export function guardedPiNonStreaming<TApi extends Api>(
       eventStream.end();
     }
   })();
-  return observeModelStream(model, modelCall?.modelCallId, startedAt, false, eventStream, emptyRetries > 0 && !options?.signal?.aborted ? () => guardedPiNonStreaming(model, context, options, proxyUrl, emptyRetries - 1) : undefined,
+  return observeModelStream(model, modelCall?.modelCallId, startedAt, false, eventStream, emptyRetries > 0 && !options?.signal?.aborted ? () => guardedPiNonStreamingNow(model, context, options, proxyUrl, emptyRetries - 1) : undefined,
     (options as SimpleStreamOptions & { toolChoice?: unknown } | undefined)?.toolChoice);
 }
 

@@ -1,3 +1,5 @@
+import { admitModelCall } from "../pipeline/runtime-admission.js";
+import { modelAdmissionPriority } from "./agent-trajectory.js";
 import type { LLMConfig } from "../models/project.js";
 import {
   streamSimple as piStreamSimple,
@@ -1502,7 +1504,7 @@ export async function chatCompletion(
   const modelCall = beginAgentModelCall();
 
   try {
-    return await withTransientLLMRetry(
+    return await admitModelCall(modelAdmissionPriority(),signal,()=>withTransientLLMRetry(
       async (attempt) => {
         signal?.throwIfAborted();
         const traceHeaders = agentTrajectoryHeaders(client._piModel?.baseUrl, modelCall, attempt, {
@@ -1567,7 +1569,7 @@ export async function chatCompletion(
       // Retrying after UI text deltas have been emitted can duplicate visible
       // text; callers can also opt out (e.g. fast-fail diagnostics).
       { enabled: (options?.retry ?? true) && !onTextDelta, signal },
-    );
+    ));
   } catch (error) {
     // 注意：中断的流（PartialResponseError）不再"打捞"半截内容当成功返回——
     // 那会产出写到一半就结束的章节/设定文件。重试由 withTransientLLMRetry

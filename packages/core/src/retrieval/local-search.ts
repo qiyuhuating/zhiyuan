@@ -1,4 +1,9 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+const nativePath=fileURLToPath(new URL("../../native/text-scan-"+process.platform+"-"+process.arch+"-unicode"+process.versions.unicode+".node",import.meta.url));
+const nativeTokenizer=existsSync(nativePath)?(createRequire(import.meta.url)(nativePath) as {tokenizeAscii?:(bytes:Buffer)=>string|null}).tokenizeAscii:undefined;
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -35,13 +40,14 @@ export class LocalSearchIndex {
   private readonly db: DatabaseSync;
   private readonly path: string;
 
-  constructor(path: string) {
+  constructor(path: string, options?: {cacheKiB:number}) {
     this.path = path === ":memory:" ? path : resolve(path);
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec("PRAGMA synchronous = NORMAL");
     this.db.exec("PRAGMA temp_store = MEMORY");
+    if (options) this.db.exec("PRAGMA cache_size = -"+Math.max(128,Math.floor(options.cacheKiB)));
     this.db.exec("PRAGMA busy_timeout = 5000");
     this.db.exec("PRAGMA foreign_keys = ON");
     this.initializeSchema();
@@ -71,8 +77,19 @@ export class LocalSearchIndex {
     this.replaceNormalizedScope(scope, documents.map(document => normalizeDocument(document, scope)), revision);
   }
 
-  private replaceNormalizedScope(scope: string, normalized: ReadonlyArray<NormalizedDocument>, revision?: string): void {
-    const keepIds = new Set(normalized.map((document) => document.id));
+  /** Apply only changed documents against an exact persisted corpus revision.
+   * A missing or externally invalidated base requires a complete refresh. */
+  applyDocumentDelta(scope: string, baseRevision: string, revision: string, documents: readonly SearchDocument[], removed: readonly string[]): boolean {
+    if (baseRevision === revision && !documents.length && !removed.length) return this.hasRevision(scope, baseRevision);
+    return this.replaceNormalizedScope(scope, documents.map(document=>normalizeDocument(document,scope)), revision, {baseRevision,removed});
+  }
+
+  private hasRevision(scope: string, revision: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM retrieval_scope_revisions WHERE scope = ? AND revision = ?").get(scope, revision);
+  }
+
+  private replaceNormalizedScope(scope: string, normalized: ReadonlyArray<NormalizedDocument>, revision?: string, delta?: {baseRevision:string;removed:readonly string[]}): boolean {
+    const keepIds = delta ? undefined : new Set(normalized.map((document) => document.id));
     const upsert = this.db.prepare(`
       INSERT INTO retrieval_documents (
         document_id, scope, kind, source, title, body,
@@ -95,14 +112,18 @@ export class LocalSearchIndex {
 
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const existing = this.db.prepare(
+      if (delta && !this.hasRevision(scope,delta.baseRevision)) {
+        this.db.exec("ROLLBACK");
+        return false;
+      }
+      const existing = delta ? [] : this.db.prepare(
         "SELECT document_id AS id, content_hash AS contentHash FROM retrieval_documents WHERE scope = ?",
       ).all(scope) as unknown as ReadonlyArray<{ readonly id: string; readonly contentHash: string }>;
-      const existingHashes = new Map(existing.map((row) => [row.id, row.contentHash]));
+      const existingHashes = delta ? undefined : new Map(existing.map((row) => [row.id, row.contentHash]));
       for (const document of normalized) {
-        if (existingHashes.get(document.id) === document.contentHash) continue;
-        const titleTokens = tokenizeSearchText(document.title).join(" ");
-        const bodyTokens = tokenizeSearchText(document.body).join(" ");
+        if (existingHashes?.get(document.id) === document.contentHash) continue;
+        const titleTokens = tokenizeSearchTextForIndex(document.title);
+        const bodyTokens = tokenizeSearchTextForIndex(document.body);
         upsert.run(
           document.id,
           document.scope,
@@ -116,8 +137,10 @@ export class LocalSearchIndex {
           document.contentHash,
         );
       }
-      for (const row of existing) {
-        if (!keepIds.has(row.id)) remove.run(scope, row.id);
+      if (delta) {
+        for (const id of delta.removed) remove.run(scope,id);
+      } else {
+        for (const row of existing) if (!keepIds!.has(row.id)) remove.run(scope,row.id);
       }
       if (revision !== undefined) {
         this.db.prepare("INSERT INTO retrieval_scope_revisions(scope, revision) VALUES (?, ?) ON CONFLICT(scope) DO UPDATE SET revision = excluded.revision").run(scope, revision);
@@ -125,6 +148,7 @@ export class LocalSearchIndex {
         this.db.prepare("DELETE FROM retrieval_scope_revisions WHERE scope = ?").run(scope);
       }
       this.db.exec("COMMIT");
+      return true;
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
@@ -146,6 +170,14 @@ export class LocalSearchIndex {
   searchRanks(query: string, options: SearchOptions): Array<{ id: string; score: number }> {
     const rows = this.searchRows(query, options, "d.document_id AS id") as unknown as ReadonlyArray<{ id: string; rank: number }>;
     return rows.map(row => ({ id: row.id, score: -row.rank }));
+  }
+
+  /** The revision and ranked rows must refer to the same SQLite read snapshot. */
+  searchRanksAtRevision(query: string, options: SearchOptions, revision: string): ReturnType<LocalSearchIndex["searchRanks"]> | undefined {
+    this.db.exec("BEGIN");
+    try {
+      return this.hasRevision(options.scope,revision) ? this.searchRanks(query,options) : undefined;
+    } finally { this.db.exec("ROLLBACK"); }
   }
 
   private searchRows(query: string, options: SearchOptions, columns: string) {
@@ -260,7 +292,20 @@ export function splitMarkdownForSearch(markdown: string): MarkdownSearchSegment[
 const searchSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
 
 export function tokenizeSearchText(text: string): string[] {
-  const normalized = text.normalize("NFKC").toLocaleLowerCase();
+  return tokenizeNormalizedSearchText(text.normalize("NFKC").toLocaleLowerCase());
+}
+
+/** Native safe subset returns the final FTS text, without per-token JS objects.
+ * Unsupported text uses the exact ICU tokenizer and compound handling. */
+export function tokenizeSearchTextForIndex(text:string):string {
+  const normalized=text.normalize("NFKC").toLocaleLowerCase();
+  if(nativeTokenizer&&normalized.length>=256&&normalized.length<=16*1024*1024&&!/[^\x00-\x7f]/u.test(normalized)) {
+    const packed=nativeTokenizer(Buffer.from(normalized,"utf8"));
+    if(packed!==null)return packed;
+  }
+  return tokenizeNormalizedSearchText(normalized).join(" ");
+}
+function tokenizeNormalizedSearchText(normalized:string):string[] {
   const tokens: string[] = [];
   for (const part of searchSegmenter.segment(normalized)) {
     const token = part.segment.trim();

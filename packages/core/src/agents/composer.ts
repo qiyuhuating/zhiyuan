@@ -837,7 +837,10 @@ function currentStateCandidates(snapshot: Awaited<ReturnType<typeof loadRuntimeS
       fact.validUntilChapter === null ? "validUntilChapter: current" : `validUntilChapter: ${fact.validUntilChapter}`,
     ].join("\n"),
   }));
-  return [...facts,...(snapshot.currentState.entities ?? []).filter(entity=>entity.sourceChapter<=snapshot.currentState.chapter).map(entity=>({
+  const events=(snapshot.currentState.events??[]).filter(event=>event.sourceChapter<=snapshot.currentState.chapter).map(event=>({
+    source:"runtime/current_state#event-"+event.id, heading:event.description, excerpt:JSON.stringify(event),
+  }));
+  return [...facts,...events,...(snapshot.currentState.entities ?? []).filter(entity=>entity.sourceChapter<=snapshot.currentState.chapter).map(entity=>({
     source: "runtime/current_state#entity-"+entity.id,
     heading: entity.name+" / "+entity.id,
     excerpt: JSON.stringify({...entity,aliases:entity.aliases.filter(alias=>alias.sourceChapter<=snapshot.currentState.chapter)}),

@@ -56,6 +56,16 @@ export const SettlementToolSchema = Type.Object({
       evidence: Type.String({minLength:1,description:"Verbatim passage establishing this alias for the same identity."}),
     })),
   }),{description:"Only explicit identities and aliases evidenced by this chapter. Never merge similar or identical names without evidence."})),
+  eventOps: Type.Optional(Type.Array(Type.Object({
+    id: Type.String({pattern:"^[a-zA-Z0-9][a-zA-Z0-9._-]*$",minLength:1,maxLength:128}),
+    description: Type.String({minLength:1}),
+    evidence: Type.String({minLength:1,description:"Exact source passage in the current chapter."}),
+    participants: Type.Array(Type.String({description:"Exact established entity IDs only."})),
+    causes: Type.Array(Type.Object({
+      eventId: Type.String({description:"Exact earlier event ID or another event in this chapter."}),
+      evidence: Type.String({minLength:1,description:"Verbatim passage explicitly supporting causation, not mere temporal proximity."}),
+    })),
+  }),{description:"Record only significant explicitly evidenced events and causes; use unique stable IDs. Never infer a causal edge merely from chronology."})),
   factOps: Type.Object({
     upsert: Type.Array(StateFactToolSchema, { description: "Facts made current by this chapter." }),
     expire: Type.Array(StateFactSelectorToolSchema, { description: "Previously active facts explicitly ended or superseded by this chapter." }),

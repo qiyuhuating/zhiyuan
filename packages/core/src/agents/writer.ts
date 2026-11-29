@@ -1,4 +1,5 @@
 import { renderCreativeContext } from "../utils/creative-context.js";
+import { verifyCausalEvidence } from "../state/causal-graph.js";
 import { BaseAgent } from "./base.js";
 import {renderChapterDocument} from '../utils/chapter-document.js';
 import type { BookConfig } from "../models/book.js";
@@ -307,6 +308,11 @@ export class WriterAgent extends BaseAgent {
       params.contextPackage,
       resolvedLang,
     );
+    const baselineState=params.baselineSnapshot.currentState;
+    const events=baselineState.events;
+    const selectedEvents=new Set((params.contextPackage?.selectedContext??[]).map(entry=>entry.source).filter(source=>source.startsWith("runtime/current_state#event-")).map(source=>source.slice("runtime/current_state#event-".length)));
+    const eventInventory=events?.filter((event,index)=>index>=events.length-32||selectedEvents.has(event.id)).slice(-96);
+    const promptState={...baselineState,...(eventInventory?{events:eventInventory}:{})};
     const userPrompt = buildSettlerUserPrompt({
       chapterNumber: params.chapterNumber,
       title: params.title,
@@ -314,7 +320,7 @@ export class WriterAgent extends BaseAgent {
       governedControlBlock,
       validationFeedback: params.validationFeedback,
       language: resolvedLang,
-    }) + `\n\n## Settlement baseline\nApply the delta to this exact baseline. Existing hook operations may name only its hook IDs. Later projections in retrieved context are references, not the baseline to be mutated.\n${JSON.stringify({ chapter: params.baselineSnapshot.manifest.lastAppliedChapter, currentState: params.baselineSnapshot.currentState, hooks: params.baselineSnapshot.hooks, allowNewHooks: params.allowNewHooks ?? true })}`;
+    }) + `\n\n## Settlement baseline\nApply the delta to this exact baseline. Existing hook operations may name only its hook IDs. Later projections in retrieved context are references, not the baseline to be mutated.\n${JSON.stringify({ chapter: params.baselineSnapshot.manifest.lastAppliedChapter, currentState: promptState, hooks: params.baselineSnapshot.hooks, allowNewHooks: params.allowNewHooks ?? true })}`;
     const knownHookIds = new Set(params.baselineSnapshot.hooks.hooks.map((hook) => hook.hookId));
     const { result, usage } = await this.submitStructured(
       [
@@ -335,6 +341,7 @@ export class WriterAgent extends BaseAgent {
     const runtimeStateDelta = RuntimeStateDeltaSchema.parse({
       chapter: params.chapterNumber,
       entityOps: result.entityOps,
+      eventOps: result.eventOps ?? (params.baselineSnapshot.currentState.events?.length ? [] : undefined),
       factOps: {
         upsert: result.factOps.upsert,
         expire: result.factOps.expire,
@@ -359,6 +366,7 @@ export class WriterAgent extends BaseAgent {
     });
 
     verifyEntityEvidence(runtimeStateDelta.entityOps ?? [], params.baselineSnapshot.currentState.entities ?? [], params.content);
+    verifyCausalEvidence(runtimeStateDelta.eventOps ?? [],params.content);
     return {
       settlement: {
         postSettlement: result.postSettlement,

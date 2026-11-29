@@ -64,6 +64,22 @@ describe("runtime state reducer contract", () => {
       },
     })).toThrow(/unknown hook/);
   });
+  it("preserves the input snapshot and validates newly normalized facts", () => {
+    const initial = snapshot();
+    const operations = {
+      chapter: 1,
+      factOps: { upsert: [{subject:"Lin",predicate:"location",object:"archive"}], expire: [] },
+      hookOps: {upsert:[],mention:[],resolve:[],defer:[]},
+      newHookCandidates: [],
+    };
+    const first = applyRuntimeStateDelta({snapshot:initial,delta:operations});
+    const before = structuredClone(first);
+    const second = applyRuntimeStateDelta({snapshot:first,delta:{...operations,chapter:2,factOps:{upsert:[{subject:"Lin",predicate:"location",object:"garden"}],expire:[]}}});
+    expect(first).toEqual(before);
+    expect(second.currentState.facts.find(f=>f.object==="archive")?.validUntilChapter).toBe(1);
+    expect(()=>applyRuntimeStateDelta({snapshot:first,delta:{...operations,chapter:2,factOps:{upsert:[{subject:"Lin",predicate:"location",object:"   "}],expire:[]}}})).toThrow();
+  });
+
 });
 
 function snapshot(): RuntimeStateSnapshot {

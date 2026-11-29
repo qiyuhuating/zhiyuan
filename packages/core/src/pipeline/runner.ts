@@ -1,3 +1,4 @@
+import { withStorySearchIndexReleased } from "../retrieval/story-search.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {readPinnedParentCanon} from "../harness/parent-canon.js";
 import {renderChapterDocument,chapterDocumentBody} from '../utils/chapter-document.js';
@@ -1941,7 +1942,7 @@ export class PipelineRunner {
   ): Promise<void> {
     const storyDir = join(bookDir, "story");
 
-    await Promise.all([
+    await withStorySearchIndexReleased(join(storyDir,"memory.db"),()=>Promise.all([
       writeFile(
         join(storyDir, "current_state.md"),
         this.buildImportReplayStateSeed(language),
@@ -1959,7 +1960,7 @@ export class PipelineRunner {
       rm(join(storyDir, "memory.db-wal"), { force: true }),
       rm(join(storyDir, "state"), { recursive: true, force: true }),
       rm(join(storyDir, "snapshots"), { recursive: true, force: true }),
-    ]);
+    ]));
     await createInitialRuntimeState({ bookDir, language, hooks: [] });
   }
 

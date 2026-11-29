@@ -33,3 +33,7 @@ pwsh -File scripts/build-desktop.ps1 -NodeDistribution "D:\node-v24.16.0-win-x64
 ## 验证边界
 
 `node scripts/desktop-smoke.mjs .desktop-bundle` 在独立临时目录验证首次解包、工作区初始化、重复启动、前端静态资源与 API、未认证访问拒绝、跨站请求拒绝和运行时退出。该测试不测量 WebView2 窗口渲染和真实模型生成质量。
+
+### 可选原生文本加速
+
+桌面构建命令可附加 `-BuildNativeText`，编译并打包 Rust/N-API 文本扫描模块。需要预先安装与 Node.js 版本匹配的头文件与 Windows 导入库（使用 node-gyp 缓存，或设置 `NODE_INCLUDE` 和 `NODE_LIB`）。全新工作区未启用该选项时不需要 Node 开发头文件，并使用 JavaScript 实现。运行时仅加载平台、架构及 Unicode 版本均匹配的原生模块。
