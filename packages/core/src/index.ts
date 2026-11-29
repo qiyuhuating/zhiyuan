@@ -15,6 +15,8 @@ export {
   type ChapterSummaryRow,
   type ChapterSummariesState,
   type CurrentStateFact,
+  type StoryEntity,
+  type StoryEntityInput,
   type CurrentStateState,
   type StateFactInput,
   type StateFactSelector,
@@ -30,6 +32,8 @@ export {
   ChapterSummaryRowSchema,
   ChapterSummariesStateSchema,
   CurrentStateFactSchema,
+  StoryEntitySchema,
+  StoryEntityInputSchema,
   CurrentStateStateSchema,
   StateFactInputSchema,
   StateFactSelectorSchema,
@@ -467,6 +471,8 @@ export {
 export { loadChaptersFromPath, compareChapterSourceNames } from "./agent/chapter-import-source.js";
 export { renderCurrentStateProjection, renderHooksProjection, renderChapterSummariesProjection } from "./state/state-projections.js";
 export { applyRuntimeStateDelta, type RuntimeStateSnapshot } from "./state/state-reducer.js";
+export { StoryIdentityIndex, StoryFactGraph, factValidAt } from "./state/story-identity.js";
+export { HookDependencyIndex, type HookGraphIssue } from "./state/hook-graph.js";
 export { validateRuntimeState, type RuntimeStateValidationIssue } from "./state/state-validator.js";
 
 // Notify

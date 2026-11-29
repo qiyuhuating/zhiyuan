@@ -17,12 +17,18 @@ import {
 } from "./capability-registry.js";
 import { CreativeEpisodeStore } from "./episode-store.js";
 import { WorkProfileRegistry } from "./profile-registry.js";
+import type { GoalInputVersion } from "./goal-store.js";
+import { loadWorkManifest } from "./work-store.js";
+import { readArtifactRevision } from "./artifact-reader.js";
 
 export type ActionRequestSource = "agent" | "explicit";
+export type AgentExecutionMode = "chat" | "plan";
+type EpisodeMode = AgentExecutionMode | "goal";
 
 
 export interface HarnessEpisodeHandle {
   readonly episode: CreativeEpisode;
+  readonly mode: EpisodeMode;
   readonly profile: WorkProfile;
   readonly work: WorkManifest | null;
   readonly authorRequest?: string;
@@ -50,6 +56,7 @@ export class CreativeHarnessRuntime {
 
   startEpisode(input: {
     readonly profileId: string;
+    readonly mode?: EpisodeMode;
     readonly work?: WorkManifest | null;
     readonly episodeId?: string;
     readonly startedAt?: string;
@@ -75,10 +82,10 @@ export class CreativeHarnessRuntime {
       episodeId: episode.id,
       workId: episode.workId,
       type: "episode-started",
-      payload: { profileId: profile.id, ...(input.authorRequest ? {authorRequest:input.authorRequest} : {}),
+      payload: { profileId: profile.id, mode: input.mode ?? "chat", ...(input.authorRequest ? {authorRequest:input.authorRequest} : {}),
         baseline: (input.baselineWork === undefined ? work : input.baselineWork)?.artifacts.map(a=>({artifactId:a.id,revisionId:a.currentRevisionId})) ?? null },
     }, episode.startedAt);
-    return { episode, profile, work, authorRequest: input.authorRequest, baselineWork: input.baselineWork === undefined ? work : input.baselineWork };
+    return { episode, profile, work, mode: input.mode ?? "chat", authorRequest: input.authorRequest, baselineWork: input.baselineWork === undefined ? work : input.baselineWork };
   }
 
   async executeAction(input: {
@@ -88,12 +95,21 @@ export class CreativeHarnessRuntime {
     readonly parameters: unknown;
     readonly source: ActionRequestSource;
     readonly confirmed?: boolean;
+    readonly expectedInputs?: ReadonlyArray<GoalInputVersion>;
     readonly signal?: AbortSignal;
     readonly onUpdate?: (partialResult: unknown) => void;
   }): Promise<ActionResult> {
     const { capability, action } = this.capabilities.resolve(input.capabilityId, input.actionId);
     if (!input.handle.profile.capabilityIds.includes(capability.id)) {
       throw new Error(`Profile "${input.handle.profile.id}" cannot use capability "${capability.id}"`);
+    }
+    if (input.handle.mode === "plan" && action.risk !== "read") {
+      this.episodes.append({
+        episodeId: input.handle.episode.id, workId: input.handle.episode.workId,
+        type: "action-confirmation-required", capabilityId: capability.id, actionId: action.id,
+        payload: { risk: action.risk, source: input.source, mode: "plan" },
+      });
+      throw Object.assign(new Error("Plan mode permits read-only capabilities. Approve a plan and switch to execution before modifying a Work."), { code: "PLAN_MODE_READ_ONLY" });
     }
     if (!isActionAuthorized(input.handle.profile, action, input.source, input.confirmed === true)) {
       this.episodes.append({
@@ -111,6 +127,8 @@ export class CreativeHarnessRuntime {
     try {
       const invoke = async () => {
         if (input.signal?.aborted) throw input.signal.reason;
+        if (input.expectedInputs?.length) await assertGoalInputVersions(this.projectRoot, input.expectedInputs);
+        input.signal?.throwIfAborted();
         this.episodes.append({
           episodeId: input.handle.episode.id,
           workId: input.handle.episode.workId,
@@ -231,4 +249,17 @@ export function isActionAuthorized(
   return source === "explicit"
     ? profile.confirmation.explicitRecoverableMutation === "execute"
     : profile.confirmation.inferredMutation === "execute";
+}
+
+/** Validate current registered input revisions inside the normal action lock when one exists. */
+export async function assertGoalInputVersions(projectRoot: string, inputs: ReadonlyArray<GoalInputVersion>): Promise<void> {
+  const manifests = new Map<string, WorkManifest>();
+  for (const input of inputs) {
+    let work = manifests.get(input.workId);
+    if (!work) { work = await loadWorkManifest(projectRoot, input.workId); manifests.set(input.workId, work); }
+    if (work.artifacts.find(artifact => artifact.id === input.artifactId)?.currentRevisionId !== input.revisionId) {
+      throw Object.assign(new Error("Goal input revision changed: " + input.workId + "/" + input.artifactId), { code: "GOAL_INPUT_REVISION_CONFLICT" });
+    }
+    await readArtifactRevision({projectRoot,...input});
+  }
 }

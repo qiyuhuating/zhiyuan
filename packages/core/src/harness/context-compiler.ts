@@ -111,8 +111,19 @@ export async function compileContext(input: {
   const fragments = dedupeFragments(loaded.flat());
   const protectedFragments = sortFragments(fragments.filter((fragment) => fragment.protection === "protected"));
   const compressibleFragments = sortFragments(fragments.filter((fragment) => fragment.protection === "compressible"));
-  const protectedTokens = estimateFragments(protectedFragments);
-  const compressibleTokens = estimateFragments(compressibleFragments);
+  const rendered = new Map<ContextFragment, { markdown: string; tokens: number }>();
+  const measure = (fragment: ContextFragment) => {
+    let result = rendered.get(fragment);
+    if (!result) {
+      const markdown = renderFragment(fragment);
+      result = { markdown, tokens: estimateTextTokens(markdown) };
+      rendered.set(fragment, result);
+    }
+    return result;
+  };
+  const estimate = (items: ReadonlyArray<ContextFragment>) => items.reduce((total, fragment) => total + measure(fragment).tokens, 0);
+  const protectedTokens = estimate(protectedFragments);
+  const compressibleTokens = estimate(compressibleFragments);
   const totalTokens = protectedTokens + compressibleTokens;
   if (protectedTokens > input.budgetTokens) {
     throw new ProtectedContextOverflowError(protectedTokens, input.budgetTokens);
@@ -126,6 +137,8 @@ export async function compileContext(input: {
       protectedTokens,
       compressibleTokens,
       finalFragments: [...protectedFragments, ...compressibleFragments],
+      finalTokens: totalTokens,
+      render: fragment => measure(fragment).markdown,
       compiledSourceIds: [],
       compressionTriggered: false,
     });
@@ -155,7 +168,7 @@ export async function compileContext(input: {
     pointer: sourceIds.join(", "),
   };
   const finalFragments = [...protectedFragments, compiledFragment];
-  const finalTokens = estimateFragments(finalFragments);
+  const finalTokens = estimate(finalFragments);
   if (finalTokens > input.budgetTokens) {
     throw new Error(`Compiled context still exceeds budget: ${finalTokens}/${input.budgetTokens} tokens`);
   }
@@ -167,6 +180,8 @@ export async function compileContext(input: {
     protectedTokens,
     compressibleTokens,
     finalFragments,
+    finalTokens,
+    render: fragment => measure(fragment).markdown,
     compiledSourceIds: sourceIds,
     compressionTriggered: true,
   });
@@ -180,19 +195,20 @@ function buildResult(input: {
   readonly protectedTokens: number;
   readonly compressibleTokens: number;
   readonly finalFragments: ReadonlyArray<ContextFragment>;
+  readonly finalTokens: number;
+  readonly render: (fragment: ContextFragment) => string;
   readonly compiledSourceIds: ReadonlyArray<string>;
   readonly compressionTriggered: boolean;
 }): CompiledContext {
-  const finalTokens = estimateFragments(input.finalFragments);
   return {
-    markdown: input.finalFragments.map(renderFragment).join("\n\n"),
+    markdown: input.finalFragments.map(input.render).join("\n\n"),
     fragments: input.finalFragments,
     trace: {
       recipeId: input.recipeId,
       budgetTokens: input.budgetTokens,
       protectedTokens: input.protectedTokens,
       compressibleTokens: input.compressibleTokens,
-      finalTokens,
+      finalTokens: input.finalTokens,
       protectedSourceIds: input.protectedFragments.map((fragment) => fragment.id),
       compressibleSourceIds: input.compressibleFragments.map((fragment) => fragment.id),
       compiledSourceIds: input.compiledSourceIds,
@@ -209,9 +225,6 @@ function renderFragment(fragment: ContextFragment): string {
   ].filter(Boolean).join("\n");
 }
 
-function estimateFragments(fragments: ReadonlyArray<ContextFragment>): number {
-  return fragments.reduce((total, fragment) => total + estimateTextTokens(renderFragment(fragment)), 0);
-}
 
 function sortFragments(fragments: ReadonlyArray<ContextFragment>): ContextFragment[] {
   return [...fragments].sort((left, right) => (

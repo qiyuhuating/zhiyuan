@@ -11,16 +11,17 @@ import {createHash} from 'node:crypto';
 it('retains the same authority context through initial validation and settlement reconciliation',async()=>{
   const authority={storyFrame:'Current author-approved setting',bookRules:'Current professional boundary',chapterSummaries:'Earlier chapters only'};
   const initial={updatedState:'Initial projection',updatedHooks:'Prior hooks'} as WriteChapterOutput;
-  const corrected={...initial,updatedState:'Reconciled projection'};
+  const corrected={...initial,updatedState:'Reconciled projection',tokenUsage:{promptTokens:100,completionTokens:50,totalTokens:150}};
   const validate=vi.fn<(...args:unknown[])=>Promise<ValidationResult>>()
-    .mockResolvedValueOnce({consistent:false,reconciliationRequired:true,observations:[]})
-    .mockResolvedValueOnce({consistent:true,reconciliationRequired:false,observations:[]});
+    .mockResolvedValueOnce({consistent:false,reconciliationRequired:true,observations:[],tokenUsage:{promptTokens:20,completionTokens:10,totalTokens:30}})
+    .mockResolvedValueOnce({consistent:true,reconciliationRequired:false,observations:[],tokenUsage:{promptTokens:40,completionTokens:20,totalTokens:60}});
   const settleChapterState=vi.fn().mockResolvedValue(corrected);
   const result=await validateChapterTruthPersistence({writer:{settleChapterState},validator:{validate},book:{} as never,bookDir:'/unused',chapterNumber:1,title:'Chapter',content:'Current chapter',persistenceOutput:initial,previousTruth:{oldState:'Baseline',oldHooks:'Prior hooks'},authorityContext:authority,reducedControlInput:{chapterIntent:'Current intent',contextPackage:{} as never},language:'en',logWarn:()=>{}});
   expect(validate).toHaveBeenCalledTimes(2);
   expect(validate.mock.calls.map(args=>args[7])).toEqual([authority,authority]);
   expect(settleChapterState).toHaveBeenCalledTimes(1);
   expect(result.persistenceOutput).toBe(corrected);
+  expect(result.tokenUsage).toEqual({promptTokens:160,completionTokens:80,totalTokens:240});
   expect(result.validation).toMatchObject({consistent:true,reconciliationRequired:false});
 });
 

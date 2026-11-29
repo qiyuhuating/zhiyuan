@@ -29,12 +29,16 @@ const ChapterSummaryToolSchema = Type.Object({
 });
 
 const StateFactToolSchema = Type.Object({
+  subjectId: Type.Optional(Type.String({ description: "Exact registered entity ID when known. Required for ambiguous names." })),
+  objectEntityId: Type.Optional(Type.String({ description: "Exact registered entity ID for a relationship target, not a literal value." })),
   subject: Type.String({ minLength: 1, description: "Stable entity or scope the fact describes." }),
   predicate: Type.String({ minLength: 1, description: "Natural-language relation or state name." }),
   object: Type.String({ minLength: 1, description: "Value explicitly established by the chapter." }),
 });
 
 const StateFactSelectorToolSchema = Type.Object({
+  subjectId: Type.Optional(Type.String()),
+  objectEntityId: Type.Optional(Type.String()),
   subject: Type.String({ minLength: 1 }),
   predicate: Type.String({ minLength: 1 }),
   object: Type.Optional(Type.String({ minLength: 1 })),
@@ -42,6 +46,16 @@ const StateFactSelectorToolSchema = Type.Object({
 
 export const SettlementToolSchema = Type.Object({
   postSettlement: Type.String({ description: "Concise account of the state changes grounded in this chapter." }),
+  entityOps: Type.Optional(Type.Array(Type.Object({
+    id: Type.String({pattern:"^[a-zA-Z0-9][a-zA-Z0-9._-]*$",minLength:1,maxLength:128,description:"Use an existing exact ID for a known entity; assign a new stable ID only for an explicitly identified new entity."}),
+    kind: Type.Union([Type.Literal("character"),Type.Literal("place"),Type.Literal("organization"),Type.Literal("object"),Type.Literal("other")]),
+    name: Type.String({minLength:1,description:"Primary identity name; immutable for an existing ID."}),
+    evidence: Type.String({minLength:1,description:"Verbatim source passage from the current chapter supporting this identity."}),
+    aliases: Type.Array(Type.Object({
+      name: Type.String({minLength:1}),
+      evidence: Type.String({minLength:1,description:"Verbatim passage establishing this alias for the same identity."}),
+    })),
+  }),{description:"Only explicit identities and aliases evidenced by this chapter. Never merge similar or identical names without evidence."})),
   factOps: Type.Object({
     upsert: Type.Array(StateFactToolSchema, { description: "Facts made current by this chapter." }),
     expire: Type.Array(StateFactSelectorToolSchema, { description: "Previously active facts explicitly ended or superseded by this chapter." }),
@@ -55,6 +69,8 @@ export const SettlementToolSchema = Type.Object({
     defer: Type.Array(Type.String(), { description: "Exact existing hook ids explicitly deferred by this chapter." }),
   }),
   newHookCandidates: Type.Array(Type.Object({
+    dependsOn: Type.Optional(Type.Array(Type.String({minLength:1}),{description:"Exact existing prerequisite hook IDs only."})),
+    paysOffInArc: Type.Optional(Type.String()),
     type: Type.String({ minLength: 1 }),
     expectedPayoff: Type.String({ minLength: 1 }),
     notes: Type.String(),

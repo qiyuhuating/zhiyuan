@@ -1,0 +1,74 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { CapabilityRegistry, CreativeEpisodeStore, CreativeHarnessRuntime, createBuiltInWorkProfileRegistry, createInitialWorkManifestWrite, createReplaceWorkArtifactTool, loadWorkManifest } from "../harness/index.js";
+import { GoalStore, type GoalPlan } from "../harness/goal-store.js";
+import { GoalRuntime } from "../harness/goal-runtime.js";
+import { actionTool, registerToolCapability } from "../harness/tool-capability.js";
+import { createReadTool } from "../agent/agent-tools.js";
+import { commitAtomicFileSet } from "../utils/atomic-file-set.js";
+import { readArtifactRevision } from "../harness/artifact-reader.js";
+
+it("executes an approved dependency graph and recovers a committed write without replay", async () => {
+  const root=await mkdtemp(join(tmpdir(),"goal-runtime-"));
+  const path=join(root,".inkos","harness.sqlite");
+  let goals:GoalStore|undefined;
+  let episodes:CreativeEpisodeStore|undefined;
+  try {
+    const writes=[{relativePath:"works/script/source/script.md",content:"# Original\n"}];
+    const initial=createInitialWorkManifestWrite({workId:"script",title:"Script",profileId:"script",language:"en",writes});
+    await commitAtomicFileSet({rootDir:root,writes:[...writes,initial.write]});
+    const work=await loadWorkManifest(root,"script");
+    const artifact=work.artifacts[0]!;
+    const revisionId=artifact.currentRevisionId!;
+    const input={workId:"script",artifactId:artifact.id,revisionId};
+    const registry=new CapabilityRegistry();
+    registerToolCapability(registry,"workspace","Workspace",[
+      actionTool(createReadTool(root,{workId:"script"}),"read"),
+      actionTool(createReplaceWorkArtifactTool(root,"script"),"recoverable-write"),
+    ]);
+    goals=new GoalStore(path);
+    episodes=new CreativeEpisodeStore(path);
+    const makeRuntime=()=>new GoalRuntime(goals!,new CreativeHarnessRuntime(root,registry,createBuiltInWorkProfileRegistry(),episodes!));
+    const base={capabilityId:"workspace",inputs:[input],acceptance:"Verify registered evidence",maxAttempts:2,timeoutMs:30_000};
+    const plan:GoalPlan={
+      id:"goal-flow",goal:"Read and revise the manuscript",profileId:"script",workId:"script",maxDurationMs:60_000,
+      nodes:[
+        {...base,id:"read",dependsOn:[],actionId:"read",risk:"read",parameters:{artifactId:artifact.id,revisionId}},
+        {...base,id:"revise",dependsOn:["read"],actionId:"replace_work_artifact",risk:"recoverable-write",parameters:{artifactId:artifact.id,expectedRevisionId:revisionId,content:"# Revised\n"}},
+      ],
+    };
+    goals.create(plan);
+    let runtime=makeRuntime();
+    runtime.approve(plan.id);
+    await runtime.runNext(plan.id,async ({result})=>{
+      expect(result.content).toContain("Original");
+      return "Original registered source observed";
+    });
+    const failed=await runtime.runNext(plan.id,async ()=>{throw new Error("Verification interrupted");});
+    expect(failed.status).toBe("paused");
+    expect(failed.tasks[1]).toMatchObject({status:"paused",attempts:1,receipt:{artifacts:expect.any(Array)}});
+    const committed=await loadWorkManifest(root,"script");
+    const revisionCount=committed.artifacts[0]!.revisions.length;
+    expect(revisionCount).toBe(2);
+    goals.close();episodes.close();
+    goals=new GoalStore(path);episodes=new CreativeEpisodeStore(path);runtime=makeRuntime();
+    const recovered=await runtime.recover(plan.id,"revise",async ({result})=>{
+      expect(result.artifacts).toHaveLength(1);
+      const source=await readArtifactRevision({projectRoot:root,workId:"script",artifactId:artifact.id,revisionId:result.artifacts[0]!.revisionId});
+      expect(source.bytes.toString("utf8")).toBe("# Revised\n");
+      return "Committed revision checksum and text verified";
+    });
+    expect(recovered.status).toBe("completed");
+    expect(recovered.tasks[1]?.attempts).toBe(1);
+    expect((await loadWorkManifest(root,"script")).artifacts[0]!.revisions.length).toBe(revisionCount);
+    const stale:GoalPlan={...plan,id:"goal-stale",nodes:[{...plan.nodes[1]!,dependsOn:[]}]};
+    goals.create(stale);runtime.approve(stale.id);
+    const rejected=await runtime.runNext(stale.id,async ()=>"Unexpected success");
+    expect(rejected.status).toBe("paused");
+    expect(rejected.tasks[0]?.receipt).toBeNull();
+    expect(rejected.tasks[0]?.evidence).toContain("Goal input revision changed");
+    expect((await loadWorkManifest(root,"script")).artifacts[0]!.revisions.length).toBe(revisionCount);
+  } finally { goals?.close();episodes?.close();await rm(root,{recursive:true,force:true}); }
+});

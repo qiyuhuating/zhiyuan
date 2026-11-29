@@ -95,6 +95,7 @@ export {
   ActionConfirmationRequiredError,
   isActionAuthorized,
   type ActionRequestSource,
+  type AgentExecutionMode,
   type HarnessEpisodeHandle,
 } from "./runtime.js";
 export {
@@ -133,3 +134,8 @@ export { syncWorkSourceArtifacts, createInitialWorkManifestWrite } from "./sourc
 export { migrateLegacyWorks, type LegacyMigrationItem } from "./legacy-migration.js";
 
 export { createShortProductionStageTools } from "./tools/short-production.js";
+
+export { GoalStore, GoalPlanSchema, GoalReceiptSchema, GoalInputVersionSchema,
+  type GoalPlan, type GoalNode, type GoalInputVersion, type GoalReceipt, type GoalSnapshot, type GoalClaim,
+} from "./goal-store.js";
+export { GoalRuntime, type GoalVerifier } from "./goal-runtime.js";

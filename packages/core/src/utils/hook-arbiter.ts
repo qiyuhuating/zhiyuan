@@ -23,8 +23,15 @@ export function arbitrateRuntimeStateDeltaHooks(params: {
   readonly decisions: ReadonlyArray<HookArbiterDecision>;
 } {
   const delta = RuntimeStateDeltaSchema.parse(params.delta);
-  const workingHooks = params.hooks.map((hook) => ({ ...hook }));
-  const knownHookIds = new Set(workingHooks.map((hook) => hook.hookId));
+  const knownHookIds = new Set(params.hooks.map(hook => hook.hookId));
+  const allocatedIds = new Set(knownHookIds);
+  let nextSuffix = 1;
+  const allocateId = () => {
+    let id: string;
+    do { id = nextSuffix === 1 ? "hook" : "hook-" + nextSuffix; nextSuffix++; } while (allocatedIds.has(id));
+    allocatedIds.add(id);
+    return id;
+  };
   const upsertsById = new Map<string, HookRecord>();
   const mentions = uniqueHookIds(delta.hookOps.mention, "mention");
   const resolves = uniqueHookIds(delta.hookOps.resolve, "resolve");
@@ -33,9 +40,8 @@ export function arbitrateRuntimeStateDeltaHooks(params: {
 
   for (const hook of delta.hookOps.upsert) {
     if (knownHookIds.has(hook.hookId)) {
-      const normalized = { ...hook };
-      upsertsById.set(normalized.hookId, normalized);
-      replaceWorkingHook(workingHooks, normalized);
+      if (upsertsById.has(hook.hookId)) throw new Error("Duplicate hook upsert: "+hook.hookId);
+      upsertsById.set(hook.hookId,hook);
       continue;
     }
 
@@ -50,16 +56,9 @@ export function arbitrateRuntimeStateDeltaHooks(params: {
       throw new Error("New hook candidates require non-empty type and expectedPayoff.");
     }
 
-    const created = createCanonicalHook({
-      candidate,
-      chapter: delta.chapter,
-      existingIds: new Set([
-        ...workingHooks.map((hook) => hook.hookId),
-        ...upsertsById.keys(),
-      ]),
-    });
+    if (candidate.dependsOn?.some(id=>!knownHookIds.has(id))) throw new Error("New hook prerequisites must name existing hooks.");
+    const created = createCanonicalHook({candidate,chapter:delta.chapter,id:allocateId()});
     upsertsById.set(created.hookId, created);
-    workingHooks.push(created);
     decisions.push({
       action: "created",
     reason: "admit",
@@ -92,43 +91,19 @@ export function arbitrateRuntimeStateDeltaHooks(params: {
 function createCanonicalHook(params: {
   readonly candidate: PendingHookCandidate;
   readonly chapter: number;
-  readonly existingIds: ReadonlySet<string>;
+  readonly id: string;
 }): HookRecord {
   return {
-    hookId: buildCanonicalHookId(params.candidate, params.existingIds),
+    hookId: params.id,
     startChapter: params.chapter,
     type: params.candidate.type.trim(),
     status: "open",
     lastAdvancedChapter: params.chapter,
     expectedPayoff: params.candidate.expectedPayoff.trim(),
     notes: params.candidate.notes.trim(),
+    ...(params.candidate.dependsOn ? {dependsOn:params.candidate.dependsOn} : {}),
+    ...(params.candidate.paysOffInArc !== undefined ? {paysOffInArc:params.candidate.paysOffInArc} : {}),
   };
-}
-
-function buildCanonicalHookId(
-  _candidate: PendingHookCandidate,
-  existingIds: ReadonlySet<string>,
-): string {
-  const base = "hook";
-  let next = base;
-  let suffix = 2;
-
-  while (existingIds.has(next)) {
-    next = `${base}-${suffix}`;
-    suffix += 1;
-  }
-
-  return next;
-}
-
-function replaceWorkingHook(workingHooks: HookRecord[], hook: HookRecord): void {
-  const index = workingHooks.findIndex((candidate) => candidate.hookId === hook.hookId);
-  if (index >= 0) {
-    workingHooks[index] = hook;
-    return;
-  }
-
-  workingHooks.push(hook);
 }
 
 function sortHooks(left: HookRecord, right: HookRecord): number {

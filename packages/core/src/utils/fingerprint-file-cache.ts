@@ -1,14 +1,13 @@
+import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { BigIntStats } from "node:fs";
 
-function fingerprint(info: BigIntStats): string {
-  return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
-}
+import { fileFingerprint, isStableFileFingerprint } from "./file-fingerprint.js";
 
 /** Process-local bounded cache. Every hit revalidates the source file identity. */
 export class FingerprintFileCache<T> {
-  private readonly entries = new Map<string, { fingerprint: string; bytes: number; value: T }>();
+  private readonly entries = new Map<string, { fingerprint: string; revision: string; stable: boolean; bytes: number; value: T }>();
   private bytes = 0;
 
   constructor(
@@ -37,27 +36,29 @@ export class FingerprintFileCache<T> {
       this.remove(key);
       throw error;
     }
-    const identity = fingerprint(before);
+    const identity = fileFingerprint(before);
     const cached = this.entries.get(key);
-    if (cached?.fingerprint === identity) {
+    const stable = isStableFileFingerprint(before);
+    if (stable && cached?.stable && cached.fingerprint === identity) {
       this.entries.delete(key);
       this.entries.set(key, cached);
-      return { value: cached.value, revision: identity };
+      return { value: cached.value, revision: cached.revision };
     }
-    this.remove(key);
-    const text = await readFile(key, "utf8");
-    const value = this.decode(text);
+    const content = await readFile(key);
+    const revision = "sha256:" + createHash("sha256").update(content).digest("hex");
+    const value = cached?.revision === revision ? cached.value : this.decode(content.toString("utf8"));
     const after = await stat(key, { bigint: true });
-    const bytes = Number(after.size);
-    // Don't cache a read that raced a write or an atomic replacement.
-    if (identity !== fingerprint(after)) return { value };
-    if (bytes > this.maxBytes) return { value, revision: identity };
+    const bytes = content.length;
     this.remove(key);
+    // Recent writes are rehashed on each access; no timestamp-only reuse until
+    // the bytes themselves have been verified outside the timestamp window.
+    if (identity !== fileFingerprint(after)) return { value };
+    if (bytes > this.maxBytes) return { value, revision };
     while (this.entries.size >= this.maxEntries || this.bytes + bytes > this.maxBytes) {
       this.remove(this.entries.keys().next().value!);
     }
-    this.entries.set(key, { fingerprint: identity, bytes, value });
+    this.entries.set(key, { fingerprint: identity, revision, stable, bytes, value });
     this.bytes += bytes;
-    return { value, revision: identity };
+    return { value, revision };
   }
 }

@@ -4221,6 +4221,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   // --- Daemon control ---
 
   let schedulerInstance: Scheduler | null = null;
+  let schedulerStarting = false;
 
   app.get("/api/v1/daemon", (c) => {
     return c.json({
@@ -4229,9 +4230,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   });
 
   app.post("/api/v1/daemon/start", async (c) => {
-    if (schedulerInstance?.isRunning) {
-      return c.json({ error: "Daemon already running" }, 400);
+    if (schedulerStarting || schedulerInstance) {
+      return c.json({ error: "Daemon already running or draining" }, 400);
     }
+    schedulerStarting = true;
     try {
       const currentConfig = await loadCurrentProjectConfig();
       const scheduler = new Scheduler({
@@ -4264,15 +4266,19 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       return c.json({ ok: true, running: true });
     } catch (e) {
       return c.json({ error: String(e) }, 500);
+    } finally {
+      schedulerStarting = false;
     }
   });
 
-  app.post("/api/v1/daemon/stop", (c) => {
+  app.post("/api/v1/daemon/stop", async (c) => {
     if (!schedulerInstance?.isRunning) {
       return c.json({ error: "Daemon not running" }, 400);
     }
-    schedulerInstance.stop();
-    schedulerInstance = null;
+    const scheduler = schedulerInstance;
+    scheduler.stop();
+    await scheduler.drain();
+    if (schedulerInstance === scheduler) schedulerInstance = null;
     broadcast("daemon:stopped", {});
     return c.json({ ok: true, running: false });
   });
@@ -4587,7 +4593,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         const saved = previous?.snapshot ?? await chatRequestStore.load(sessionId);
         const interrupted = !previous && saved?.status === 'running';
         if (!saved || typeof body.retryOfRequestId !== 'string' || saved.requestId !== body.retryOfRequestId
-          || (saved.status !== 'failed' && !interrupted) || saved.retry?.text !== body.instruction) {
+          || (saved.status !== 'failed' && !interrupted) || saved.retry?.text !== body.instruction
+          || (saved.retry?.options?.executionMode ?? "chat") !== (body.executionMode ?? "chat")) {
           throw new ApiError(409, 'CHAT_RETRY_CONFLICT', 'The failed submission no longer matches this retry. Reload the saved request.');
         }
         if (saved.baselineWork === undefined) throw new ApiError(409, 'CHAT_RETRY_BASELINE_UNAVAILABLE', 'The original revision inventory is unavailable for this older request. Send a new instruction against the current version.');
@@ -4630,6 +4637,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       profileId: reqProfileId,
       workId: reqWorkId,
       actionSource: reqActionSource,
+      executionMode: reqExecutionMode,
       requestedIntent: reqRequestedIntent,
       actionPayload: reqActionPayload,
       requestedSkills: reqRequestedSkills,
@@ -4647,6 +4655,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       profileId?: string;
       workId?: string | null;
       actionSource?: string;
+      executionMode?: unknown;
       requestedIntent?: string;
       actionPayload?: unknown;
       requestedSkills?: unknown;
@@ -4675,6 +4684,13 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const actionSource = normalizeStudioActionSource(reqActionSource);
     const requestedIntent = normalizeStudioRequestedIntent(reqRequestedIntent);
     const actionPayload = normalizeStudioActionPayload(reqActionPayload);
+    if (reqExecutionMode !== undefined && reqExecutionMode !== "chat" && reqExecutionMode !== "plan") {
+      throw new ApiError(400, "INVALID_EXECUTION_MODE", "Execution mode must be chat or plan.");
+    }
+    const executionMode = reqExecutionMode === "plan" ? "plan" : "chat";
+    if (executionMode === "plan" && isConfirmedProductionAction(actionSource, requestedIntent)) {
+      throw new ApiError(400, "PLAN_MODE_READ_ONLY", "Plan mode cannot execute a confirmed action.");
+    }
     const requestedSkills = normalizeStudioSkillIdList(reqRequestedSkills, "requestedSkills");
     const disabledSkills = normalizeStudioSkillIdList(reqDisabledSkills, "disabledSkills");
     const attachments = await normalizeAgentAttachments(root, sessionId, reqAttachments);
@@ -4764,7 +4780,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           retry: { text: instruction, options: {
           retryOfRequestId: chatRequest.snapshot.requestId,
           activeBookId: agentBookId ?? undefined, sessionKind, profileId, workId,
-          actionSource, requestedIntent, actionPayload, requestedSkills, disabledSkills,
+          actionSource, executionMode, requestedIntent, actionPayload, requestedSkills, disabledSkills,
           attachments: retryAttachments, playMode,
         } } };
         await chatRequestStore.save(chatRequest.snapshot);
@@ -5260,6 +5276,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           actionSource,
           requestedIntent,
           proposalAction: normalizeStudioProposalAction(bookSession.proposalAction),
+          executionMode,
           actionPayload,
           requestedSkills,
           disabledSkills,

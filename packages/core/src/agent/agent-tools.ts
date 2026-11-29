@@ -9,7 +9,7 @@ import { StateManager } from "../state/manager.js";
 import { deleteLatestChapter } from "../state/chapter-delete.js";
 import { assertSafeBookId, deriveBookIdFromTitle } from "../utils/book-id.js";
 import { safeChildPath } from "../utils/path-safety.js";
-import { readArtifactRevision } from "../harness/artifact-reader.js";
+import { readArtifactRevisionPage } from "../harness/artifact-reader.js";
 import { currentExecutionAuthorRequest } from "../harness/execution-evidence.js";
 
 import { toPosixPath } from "../utils/posix-path.js";
@@ -33,7 +33,6 @@ import {
 } from "../references/book-references.js";
 import {loadChapterSource,loadChapterArtifactSource} from "./chapter-import-source.js";
 import { splitChapters } from "../utils/chapter-splitter.js";
-import { measureJsonStructure, measureSourceText, numberSourceLines, splitSourceLines } from "../utils/source-text.js";
 import type { ScriptTargetFormat } from "../agents/script-storyboard.js";
 import type { PlayGraphDB } from "../play/play-db-factory.js";
 import type { PlayOpeningSeedResult, PlayReplayResult, PlayStepResult, PlayVariantRestoreResult } from "../play/play-runner.js";
@@ -3114,23 +3113,17 @@ export function createReadTool(
       if (params.artifactId) {
         const workId = params.workId ?? options.workId;
         if (!workId) throw Object.assign(new Error("Select a Work from workspace__list_works."), { code: "WORK_REQUIRED" });
-        const { artifact, revision, bytes } = await readArtifactRevision({ projectRoot, workId, artifactId: params.artifactId, revisionId: params.revisionId });
-        if (!revision.contentType.startsWith("text/") && !["application/json", "application/yaml"].includes(revision.contentType)) {
-          throw Object.assign(new Error("Use the artifact viewer for this binary revision."), { code: "ARTIFACT_NOT_TEXT" });
-        }
-        const source = bytes.toString("utf8");
-        const lines = splitSourceLines(source);
         const startLine = params.startLine ?? 1;
-        if (startLine > Math.max(1, lines.length)) throw Object.assign(new Error("Requested line is past the artifact end."), { code: "ARTIFACT_LINE_OUT_OF_RANGE" });
-        const endLine = Math.min(lines.length, startLine - 1 + (params.lineCount ?? 200));
-        return textResult(numberSourceLines(lines.slice(startLine - 1, endLine).join(""), startLine), {
+        const lineCount = params.lineCount ?? 200;
+        const { artifact, revision, text, endLine, totalLines, measurements, structure } = await readArtifactRevisionPage({ projectRoot, workId, artifactId: params.artifactId, revisionId: params.revisionId, startLine, lineCount });
+        return textResult(text, {
           kind: "artifact_read", workId, artifactId: artifact.id, revisionId: revision.id,
           path: revision.path,
-          status: revision.status, checksum: revision.checksum, startLine, endLine, totalLines: lines.length,
-          lineFormat: "number-tab-source", measurements: measureSourceText(source),
-          contentScope: startLine === 1 && endLine === lines.length ? "full_artifact" : "page_excerpt",
-          ...(revision.contentType === "application/json" ? { structure: measureJsonStructure(source) } : {}),
-          nextRead: endLine < lines.length ? { artifactId: artifact.id, workId, revisionId: revision.id, startLine: endLine + 1, lineCount: params.lineCount ?? 200 } : null,
+          status: revision.status, checksum: revision.checksum, startLine, endLine, totalLines,
+          lineFormat: "number-tab-source", measurements,
+          contentScope: startLine === 1 && endLine === totalLines ? "full_artifact" : "page_excerpt",
+          ...(revision.contentType === "application/json" ? { structure } : {}),
+          nextRead: endLine < totalLines ? { artifactId: artifact.id, workId, revisionId: revision.id, startLine: endLine + 1, lineCount } : null,
         });
       }
       const filePath = resolveReadPath(readRoot, params.path!, options);

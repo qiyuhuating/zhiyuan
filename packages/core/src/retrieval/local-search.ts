@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 export interface SearchDocument {
@@ -12,6 +12,8 @@ export interface SearchDocument {
   readonly body: string;
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
+
+type SearchOptions = { readonly scope: string; readonly kinds?: ReadonlyArray<string>; readonly limit?: number };
 
 export interface SearchHit extends SearchDocument {
   readonly score: number;
@@ -31,8 +33,10 @@ export interface MarkdownSearchSegment {
  */
 export class LocalSearchIndex {
   private readonly db: DatabaseSync;
+  private readonly path: string;
 
   constructor(path: string) {
+    this.path = path === ":memory:" ? path : resolve(path);
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec("PRAGMA journal_mode = WAL");
@@ -51,8 +55,23 @@ export class LocalSearchIndex {
     this.replaceScope(scope, build(), revision);
   }
 
+  /** Reuse hashes of exactly unchanged documents and skip the write transaction on unchanged corpora. */
+  refreshDocumentScope(scope: string, documents: ReadonlyArray<SearchDocument>): void {
+    const key = JSON.stringify([this.path, scope]);
+    const previous = this.path === ":memory:" ? undefined : documentCaches.get(key);
+    const normalized = documents.map(document => normalizeDocument(document, scope, previous?.documents.get(document.id)));
+    const revision = "documents-v1:" + createHash("sha256").update(JSON.stringify(normalized.map(document => [document.id, document.contentHash]))).digest("hex");
+    if (!this.db.prepare("SELECT 1 FROM retrieval_scope_revisions WHERE scope = ? AND revision = ?").get(scope, revision)) {
+      this.replaceNormalizedScope(scope, normalized, revision);
+    }
+    if (this.path !== ":memory:") rememberDocuments(key, normalized);
+  }
+
   replaceScope(scope: string, documents: ReadonlyArray<SearchDocument>, revision?: string): void {
-    const normalized = documents.map((document) => normalizeDocument(document, scope));
+    this.replaceNormalizedScope(scope, documents.map(document => normalizeDocument(document, scope)), revision);
+  }
+
+  private replaceNormalizedScope(scope: string, normalized: ReadonlyArray<NormalizedDocument>, revision?: string): void {
     const keepIds = new Set(normalized.map((document) => document.id));
     const upsert = this.db.prepare(`
       INSERT INTO retrieval_documents (
@@ -112,11 +131,24 @@ export class LocalSearchIndex {
     }
   }
 
-  search(query: string, options: {
-    readonly scope: string;
-    readonly kinds?: ReadonlyArray<string>;
-    readonly limit?: number;
-  }): SearchHit[] {
+  search(query: string, options: SearchOptions): SearchHit[] {
+    const rows = this.searchRows(query, options, `
+        d.document_id AS id, d.scope, d.kind, d.source, d.title, d.body,
+        d.metadata_json AS metadataJson
+    `) as unknown as ReadonlyArray<SearchDocument & { metadataJson: string; rank: number }>;
+    return rows.map(row => ({
+      id: row.id, scope: row.scope, kind: row.kind, source: row.source,
+      title: row.title, body: row.body, metadata: parseMetadata(row.metadataJson), score: -row.rank,
+    }));
+  }
+
+  /** Callers already holding the source documents need only their ranked identities. */
+  searchRanks(query: string, options: SearchOptions): Array<{ id: string; score: number }> {
+    const rows = this.searchRows(query, options, "d.document_id AS id") as unknown as ReadonlyArray<{ id: string; rank: number }>;
+    return rows.map(row => ({ id: row.id, score: -row.rank }));
+  }
+
+  private searchRows(query: string, options: SearchOptions, columns: string) {
     const match = buildMatchQuery(query);
     if (!match) return [];
     const kinds = [...new Set(options.kinds ?? [])];
@@ -124,44 +156,14 @@ export class LocalSearchIndex {
       ? ` AND d.kind IN (${kinds.map(() => "?").join(", ")})`
       : "";
     const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 24)));
-    const rows = this.db.prepare(`
-      SELECT
-        d.document_id AS id,
-        d.scope,
-        d.kind,
-        d.source,
-        d.title,
-        d.body,
-        d.metadata_json AS metadataJson,
-        bm25(retrieval_documents_fts, 5.0, 1.0) AS rank
+    return this.db.prepare(`
+      SELECT ${columns}, bm25(retrieval_documents_fts, 5.0, 1.0) AS rank
       FROM retrieval_documents_fts
       JOIN retrieval_documents d ON d.rowid = retrieval_documents_fts.rowid
-      WHERE retrieval_documents_fts MATCH ?
-        AND d.scope = ?${kindFilter}
+      WHERE retrieval_documents_fts MATCH ? AND d.scope = ?${kindFilter}
       ORDER BY rank ASC, d.document_id ASC
       LIMIT ?
-    `).all(match, options.scope, ...kinds, limit) as unknown as ReadonlyArray<{
-      readonly id: string;
-      readonly scope: string;
-      readonly kind: string;
-      readonly source: string;
-      readonly title: string;
-      readonly body: string;
-      readonly metadataJson: string;
-      readonly rank: number;
-    }>;
-
-    return rows.map((row) => ({
-      id: row.id,
-      scope: row.scope,
-      kind: row.kind,
-      source: row.source,
-      title: row.title,
-      body: row.body,
-      metadata: parseMetadata(row.metadataJson),
-      // SQLite's FTS5 bm25() returns smaller values for better matches.
-      score: -row.rank,
-    }));
+    `).all(match, options.scope, ...kinds, limit);
   }
 
   close(): void {
@@ -292,17 +294,35 @@ function buildMatchQuery(query: string): string {
   return tokens.map((token) => `"${token.replaceAll('"', '""')}"`).join(" OR ");
 }
 
-function normalizeDocument(document: SearchDocument, scope: string) {
-  const normalized = { ...document, scope };
+type NormalizedDocument = SearchDocument & { metadataJson: string; contentHash: string };
+type DocumentCache = { documents: Map<string, NormalizedDocument>; bytes: number };
+const documentCaches = new Map<string, DocumentCache>();
+const DOCUMENT_CACHE_BYTES = 8 * 1024 * 1024;
+let documentCacheBytes = 0;
+
+function rememberDocuments(key: string, documents: ReadonlyArray<NormalizedDocument>) {
+  const previous = documentCaches.get(key);
+  if (previous) { documentCacheBytes -= previous.bytes; documentCaches.delete(key); }
+  let bytes = 0;
+  for (const d of documents) bytes += 512 + 2 * (d.id.length + d.scope.length + d.kind.length + d.source.length + d.title.length + d.body.length + d.metadataJson.length);
+  if (bytes > DOCUMENT_CACHE_BYTES) return;
+  while (documentCaches.size >= 32 || documentCacheBytes + bytes > DOCUMENT_CACHE_BYTES) {
+    const oldest = documentCaches.keys().next().value!;
+    documentCacheBytes -= documentCaches.get(oldest)!.bytes;
+    documentCaches.delete(oldest);
+  }
+  documentCaches.set(key, { documents: new Map(documents.map(d => [d.id, d])), bytes });
+  documentCacheBytes += bytes;
+}
+
+function normalizeDocument(document: SearchDocument, scope: string, previous?: NormalizedDocument): NormalizedDocument {
   const metadataJson = JSON.stringify(document.metadata ?? {});
+  if (previous && previous.kind === document.kind && previous.source === document.source && previous.title === document.title && previous.body === document.body && previous.metadataJson === metadataJson) return previous;
+  // Frame fields rather than concatenating with an ambiguous delimiter.
   const contentHash = createHash("sha256")
-    .update([normalized.kind, normalized.source, normalized.title, normalized.body, metadataJson].join("\0"))
+    .update(JSON.stringify([document.kind, document.source, document.title, document.body, metadataJson]))
     .digest("hex");
-  return {
-    ...normalized,
-    metadataJson,
-    contentHash,
-  };
+  return { ...document, scope, metadataJson, contentHash };
 }
 
 function parseMetadata(value: string): Readonly<Record<string, unknown>> {

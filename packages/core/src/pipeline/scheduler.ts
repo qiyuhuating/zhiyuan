@@ -1,7 +1,8 @@
 import { PipelineRunner } from "./runner.js";
 import type { PipelineConfig } from "./runner.js";
 import { StateManager } from "../state/manager.js";
-import type { BookConfig } from "../models/book.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { performance } from "node:perf_hooks";
 import type { DetectionConfig } from "../models/project.js";
 import { detectChapter } from "./detection-runner.js";
 import type { Logger } from "../utils/logger.js";
@@ -22,20 +23,23 @@ export interface SchedulerConfig extends PipelineConfig {
 interface ScheduledTask {
   readonly name: string;
   readonly intervalMs: number;
-  timer?: ReturnType<typeof setInterval>;
+  readonly run: (signal: AbortSignal) => Promise<void>;
+  due: number;
+  inFlight?: Promise<void>;
 }
 
 export class Scheduler {
   private readonly pipeline: PipelineRunner;
   private readonly state: StateManager;
   private readonly config: SchedulerConfig;
-  private tasks: ScheduledTask[] = [];
-  private running = false;
-  private writeCycleInFlight: Promise<void> | null = null;
-  private radarScanInFlight: Promise<void> | null = null;
-
-  // Daily chapter counter: "YYYY-MM-DD" → count
-  private dailyChapterCount = new Map<string, number>();
+  private readonly tasks: ScheduledTask[];
+  private timer?: ReturnType<typeof setTimeout>;
+  private controller?: AbortController;
+  private readonly inFlight = new Set<Promise<void>>();
+  private lastBookId?: string;
+  private dailyDate = "";
+  private dailyChapterCount = 0;
+  private reservedChapters = 0;
 
   private readonly log?: Logger;
 
@@ -44,166 +48,163 @@ export class Scheduler {
     this.pipeline = new PipelineRunner(config);
     this.state = new StateManager(config.projectRoot);
     this.log = config.logger?.child("scheduler");
+    this.tasks = [
+      { name: "scheduler", intervalMs: this.cronToMs(config.writeCron), due: Infinity, run: signal => this.runWriteCycle(signal) },
+      { name: "radar", intervalMs: this.cronToMs(config.radarCron), due: Infinity, run: signal => this.runRadarScan(signal) },
+    ];
   }
 
   async start(): Promise<void> {
-    if (this.running) return;
-    this.running = true;
-
-    // Run write cycle immediately on start, then schedule
-    await this.triggerWriteCycle();
-
-    // Schedule recurring write cycle
-    const writeCycleMs = this.cronToMs(this.config.writeCron);
-    const writeTask: ScheduledTask = {
-      name: "write-cycle",
-      intervalMs: writeCycleMs,
-    };
-    writeTask.timer = setInterval(() => {
-      this.triggerWriteCycle().catch((e) => {
-        this.config.onError?.("scheduler", e as Error);
-      });
-    }, writeCycleMs);
-    this.tasks.push(writeTask);
-
-    // Schedule radar scan
-    const radarMs = this.cronToMs(this.config.radarCron);
-    const radarTask: ScheduledTask = {
-      name: "radar-scan",
-      intervalMs: radarMs,
-    };
-    radarTask.timer = setInterval(() => {
-      this.triggerRadarScan().catch((e) => {
-        this.config.onError?.("radar", e as Error);
-      });
-    }, radarMs);
-    this.tasks.push(radarTask);
+    if (this.controller) return;
+    if (this.inFlight.size) throw new Error("Previous scheduler run is still draining.");
+    const controller = new AbortController();
+    this.controller = controller;
+    try {
+      await this.launch(this.tasks[0]!, controller.signal);
+      if (controller.signal.aborted) return;
+      const now = performance.now();
+      for (const task of this.tasks) task.due = now + task.intervalMs;
+      this.arm(controller.signal);
+    } catch (error) {
+      if (this.controller === controller) this.stop();
+      throw error;
+    }
   }
 
   stop(): void {
-    this.running = false;
-    for (const task of this.tasks) {
-      if (task.timer) clearInterval(task.timer);
-    }
-    this.tasks = [];
+    this.controller?.abort();
+    this.controller = undefined;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    for (const task of this.tasks) task.due = Infinity;
+  }
+
+  /** Stop admission immediately; callers may await already admitted operations. */
+  async drain(): Promise<void> {
+    await Promise.allSettled([...this.inFlight]);
   }
 
   get isRunning(): boolean {
-    return this.running;
+    return this.controller !== undefined;
   }
 
-  private async triggerWriteCycle(): Promise<void> {
-    if (this.writeCycleInFlight) {
-      this.log?.warn("Write cycle still running, skipping overlapping tick");
-      return;
-    }
+  private arm(signal: AbortSignal): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    if (signal.aborted) return;
+    const due = Math.min(...this.tasks.filter(task => !task.inFlight).map(task => task.due));
+    if (!Number.isFinite(due)) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      const now = performance.now();
+      // Earlier deadlines first; ties preserve write-before-maintenance priority.
+      const ready = this.tasks.filter(task => !task.inFlight && task.due <= now).sort((a,b) => a.due - b.due);
+      for (const task of ready) {
+        void this.launch(task, signal).catch(error => {
+          if (!signal.aborted) this.config.onError?.(task.name, error as Error);
+        });
+      }
+      this.arm(signal);
+    }, Math.max(1, Math.min(2_147_483_647, Math.ceil(due - performance.now()))));
+  }
 
-    const cycle = this.runWriteCycle().finally(() => {
-      if (this.writeCycleInFlight === cycle) {
-        this.writeCycleInFlight = null;
+  private launch(task: ScheduledTask, signal: AbortSignal): Promise<void> {
+    const run = Promise.resolve().then(() => {
+      if (!signal.aborted) return task.run(signal);
+    }).finally(() => {
+      this.inFlight.delete(run);
+      task.inFlight = undefined;
+      if (signal.aborted) return;
+      const now = performance.now();
+      // Skip missed intervals instead of enqueueing overlapping or stale ticks.
+      if (Number.isFinite(task.due)) {
+        task.due += Math.max(1, Math.floor((now - task.due) / task.intervalMs) + 1) * task.intervalMs;
+        this.arm(signal);
       }
     });
-    this.writeCycleInFlight = cycle;
-    await cycle;
+    task.inFlight = run;
+    this.inFlight.add(run);
+    return run;
   }
 
-  private async triggerRadarScan(): Promise<void> {
-    if (this.radarScanInFlight) {
-      this.log?.warn("Radar scan still running, skipping overlapping tick");
-      return;
+  private refreshDay(): void {
+    const today = new Date().toISOString().slice(0, 10);
+    if (today !== this.dailyDate) {
+      this.dailyDate = today;
+      this.dailyChapterCount = 0;
     }
-
-    const scan = this.runRadarScan().finally(() => {
-      if (this.radarScanInFlight === scan) {
-        this.radarScanInFlight = null;
-      }
-    });
-    this.radarScanInFlight = scan;
-    await scan;
   }
 
-  /** Check if daily cap is reached across all books. */
   private isDailyCapReached(): boolean {
-    const today = new Date().toISOString().slice(0, 10);
-    const count = this.dailyChapterCount.get(today) ?? 0;
-    return count >= this.config.maxChaptersPerDay;
+    this.refreshDay();
+    return this.dailyChapterCount + this.reservedChapters >= this.config.maxChaptersPerDay;
   }
 
-  /** Increment daily chapter counter. */
-  private recordChapterWritten(): void {
-    const today = new Date().toISOString().slice(0, 10);
-    const count = this.dailyChapterCount.get(today) ?? 0;
-    this.dailyChapterCount.set(today, count + 1);
-
-    // Clean up old dates (keep only today)
-    for (const key of this.dailyChapterCount.keys()) {
-      if (key !== today) this.dailyChapterCount.delete(key);
-    }
-  }
-
-  private async runWriteCycle(): Promise<void> {
-    if (this.isDailyCapReached()) {
-      this.log?.info(`Daily cap reached (${this.config.maxChaptersPerDay}), skipping cycle`);
-      return;
-    }
-
-    const bookIds = await this.state.listBooks();
-
-    const activeBooks: Array<{ readonly id: string; readonly config: BookConfig }> = [];
-    for (const id of bookIds) {
+  private async runWriteCycle(signal: AbortSignal): Promise<void> {
+    if (signal.aborted || this.isDailyCapReached()) return;
+    const bookIds = [...await this.state.listBooks()].sort();
+    // Round-robin cursor prevents the first N active books from monopolizing cycles.
+    const after = this.lastBookId === undefined ? 0 : bookIds.findIndex(id => id > this.lastBookId!);
+    const start = after < 0 ? 0 : after;
+    const selected: string[] = [];
+    const limit = Math.min(this.config.maxConcurrentBooks, this.config.maxChaptersPerDay - this.dailyChapterCount - this.reservedChapters);
+    for (let i = 0; i < bookIds.length && selected.length < limit && !signal.aborted; i++) {
+      const id = bookIds[(start + i) % bookIds.length]!;
       const config = await this.state.loadBookConfig(id);
-      if (config.status === "active" || config.status === "outlining") {
-        activeBooks.push({ id, config });
-      }
+      if (config.status === "active" || config.status === "outlining") selected.push(id);
     }
-
-    const booksToWrite = activeBooks.slice(0, this.config.maxConcurrentBooks);
-
-    // Parallel book processing
-    await Promise.all(
-      booksToWrite.map((book) => this.processBook(book.id, book.config)),
-    );
-  }
-
-  /** Process a single book: write chaptersPerCycle chapters with retry + cooldown. */
-  private async processBook(bookId: string, bookConfig: BookConfig): Promise<void> {
-    for (let i = 0; i < this.config.chaptersPerCycle; i++) {
-      if (!this.running) return;
-      if (this.isDailyCapReached()) return;
-
-      // Cooldown between chapters (skip for the first one)
-      if (i > 0 && this.config.cooldownAfterChapterMs > 0) {
-        await this.sleep(this.config.cooldownAfterChapterMs);
-      }
-
-      const success = await this.writeOneChapter(bookId, bookConfig);
-      if (!success) {
-        if (this.config.retryDelayMs > 0) {
-          this.log?.warn(`${bookId} retrying in ${this.config.retryDelayMs}ms`);
-          await this.sleep(this.config.retryDelayMs);
-          const retrySuccess = await this.writeOneChapter(bookId, bookConfig);
-          if (!retrySuccess) break;
-        } else {
-          break;
-        }
-      }
+    if (signal.aborted || !selected.length) return;
+    this.lastBookId = selected[selected.length - 1];
+    // Keep the cycle bounded by the configured admission limit.
+    const settled = await Promise.allSettled(selected.map(id => this.processBook(id, signal)));
+    for (const result of settled) {
+      if (result.status === "rejected" && !signal.aborted) this.config.onError?.("scheduler", result.reason as Error);
     }
   }
 
-  /** Write one chapter for a book. Semantic review findings do not fail the write. */
-  private async writeOneChapter(bookId: string, bookConfig: BookConfig): Promise<boolean> {
+  private async wait(ms: number, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) return false;
     try {
-      const result = await this.pipeline.writeNextChapter(bookId);
-      this.recordChapterWritten();
-      if (this.config.detection?.enabled) {
-        await this.runDetection(bookId, result.chapterNumber);
-      }
-      this.config.onChapterComplete?.(bookId, result.chapterNumber);
-      return true;
-    } catch (e) {
-      this.config.onError?.(bookId, e as Error);
-      return false;
+      if (ms > 0) await delay(ms, undefined, { signal });
+      return !signal.aborted;
+    } catch (error) {
+      if (signal.aborted && (error as Error).name === "AbortError") return false;
+      throw error;
     }
+  }
+
+  private async processBook(bookId: string, signal: AbortSignal): Promise<void> {
+    for (let i = 0; i < this.config.chaptersPerCycle; i++) {
+      if (signal.aborted || this.isDailyCapReached()) return;
+      if (i > 0 && !await this.wait(this.config.cooldownAfterChapterMs, signal)) return;
+      if (!await this.writeOneChapter(bookId, signal)) {
+        if (signal.aborted || this.config.retryDelayMs <= 0) return;
+        if (!await this.wait(this.config.retryDelayMs, signal)) return;
+        if (!await this.writeOneChapter(bookId, signal)) return;
+      }
+    }
+  }
+
+  private async writeOneChapter(bookId: string, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted || this.isDailyCapReached()) return false;
+    // Reserve before the first await so parallel workers cannot overshoot the cap.
+    this.reservedChapters++;
+    let chapter: number;
+    try {
+      const result = await this.pipeline.runWithAbortSignal(signal, () => this.pipeline.writeNextChapter(bookId));
+      chapter = result.chapterNumber;
+      this.refreshDay();
+      this.dailyChapterCount++;
+    } catch (error) {
+      if (!signal.aborted) this.config.onError?.(bookId, error as Error);
+      return false;
+    } finally {
+      this.reservedChapters--;
+    }
+    // Notification or detection failure must not retry an already committed write.
+    if (!signal.aborted && this.config.detection?.enabled) await this.runDetection(bookId, chapter);
+    this.config.onChapterComplete?.(bookId, chapter);
+    return true;
   }
 
   private async runDetection(
@@ -225,12 +226,8 @@ export class Scheduler {
     }
   }
 
-  private async runRadarScan(): Promise<void> {
-    try {
-      await this.pipeline.runRadar();
-    } catch (e) {
-      this.config.onError?.("radar", e as Error);
-    }
+  private async runRadarScan(signal: AbortSignal): Promise<void> {
+    await this.pipeline.runWithAbortSignal(signal, () => this.pipeline.runRadar());
   }
 
   private async readChapterContent(bookDir: string, chapterNumber: number): Promise<string> {
@@ -259,20 +256,17 @@ export class Scheduler {
     // "*/N * * * *" → every N minutes
     if (minute.startsWith("*/")) {
       const interval = parseInt(minute.slice(2), 10);
-      return interval * 60 * 1000;
+      if (Number.isInteger(interval) && interval > 0) return interval * 60 * 1000;
     }
 
     // "0 */N * * *" → every N hours
     if (hour.startsWith("*/")) {
       const interval = parseInt(hour.slice(2), 10);
-      return interval * 60 * 60 * 1000;
+      if (Number.isInteger(interval) && interval > 0) return interval * 60 * 60 * 1000;
     }
 
     // Fixed time → treat as daily
     return 24 * 60 * 60 * 1000;
   }
 
-  private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-  }
 }

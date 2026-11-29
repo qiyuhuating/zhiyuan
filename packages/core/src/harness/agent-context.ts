@@ -148,7 +148,7 @@ export function createHarnessContextTransform(input: {
     const referenceTail = input.compactActiveArchives ? originalTail.map(projectArchive) : originalTail;
     const currentUser = lastUserIndex >= 0 ? referenceTail[0] : undefined;
     const activeRecords = currentUser ? referenceTail.slice(1) : [];
-    const userDigest = currentUser ? createHash("sha256").update(renderAgentMessage(currentUser)).update(String(currentUser.timestamp)).digest("hex") : "";
+    const userDigest = currentUser ? metrics.userDigest(currentUser) : "";
     if (activeCached && (activeCached.userDigest !== userDigest || activeCached.count > activeRecords.length
       || metrics.digest(activeRecords,activeCached.count) !== activeCached.digest)) activeCached = undefined;
     const activeCount = activeCached?.count ?? 0;
@@ -356,7 +356,7 @@ export function createHarnessContextTransform(input: {
       const userIndex=findLastUserIndex(messages);
       if(userIndex<0)return;
       const user=messages[userIndex]!;
-      const userDigest=createHash("sha256").update(renderAgentMessage(user)).update(String(user.timestamp)).digest("hex");
+      const userDigest=metrics.userDigest(user);
       const rawRecords=messages.slice(userIndex+1);
       const activeRecords=input.compactActiveArchives?rawRecords.map(projectArchive):rawRecords;
       if(userDigest!==notes.userDigest || notes.count>activeRecords.length
@@ -418,6 +418,8 @@ function findLastUserIndex(messages: ReadonlyArray<AgentMessage>): number {
 
 class MessageMetrics {
   private readonly cache = new WeakMap<AgentMessage, { units: number; hash: string }>();
+  private readonly chains = new Map<string, { frames: string[]; digests: string[] }>();
+  private readonly userDigests = new WeakMap<AgentMessage, string>();
   constructor(private readonly immutable: boolean) {}
   private measure(message: AgentMessage) {
     const previous = this.immutable ? this.cache.get(message) : undefined;
@@ -431,7 +433,14 @@ class MessageMetrics {
     if (this.immutable) this.cache.set(message, value);
     return value;
   }
-  invalidate(message: AgentMessage): void { this.cache.delete(message); }
+  invalidate(message: AgentMessage): void { this.cache.delete(message); this.userDigests.delete(message); }
+  userDigest(message: AgentMessage): string {
+    const cached = this.immutable ? this.userDigests.get(message) : undefined;
+    if (cached) return cached;
+    const digest = createHash("sha256").update(renderAgentMessage(message)).update(String(message.timestamp)).digest("hex");
+    if (this.immutable) this.userDigests.set(message, digest);
+    return digest;
+  }
   units(message: AgentMessage): number { return this.measure(message).units; }
   estimate(messages: readonly AgentMessage[]): number {
     let units = Math.max(0, messages.length - 1);
@@ -439,13 +448,36 @@ class MessageMetrics {
     return Math.ceil(units / 4);
   }
   digest(messages: readonly AgentMessage[], count: number, prefix?: string): string {
-    let digest = prefix ?? createHash("sha256").update("").digest("hex");
-    for (let index = 0; index < count; index++) {
-      digest = extendDigest(digest,this.measure(messages[index]!).hash);
+    const seed = prefix ?? EMPTY_CONVERSATION_DIGEST;
+    if (count === 0) return seed;
+    // The chain retains only hashes, never message bodies. Validate each frame
+    // before reuse so retiring an archived observation invalidates its suffix.
+    if (!this.immutable || count > 4096) {
+      let digest = seed;
+      for (let i = 0; i < count; i++) digest = extendDigest(digest, this.measure(messages[i]!).hash);
+      return digest;
     }
-    return digest;
+    const key = seed + ":" + this.measure(messages[0]!).hash;
+    const chain = this.chains.get(key) ?? { frames: [], digests: [seed] };
+    let matched = 0;
+    while (matched < count && matched < chain.frames.length && chain.frames[matched] === this.measure(messages[matched]!).hash) matched++;
+    if (matched < count) {
+      chain.frames.length = matched;
+      chain.digests.length = matched + 1;
+      for (let i = matched; i < count; i++) {
+        const hash = this.measure(messages[i]!).hash;
+        chain.frames.push(hash);
+        chain.digests.push(extendDigest(chain.digests[i]!, hash));
+      }
+    }
+    this.chains.delete(key);
+    this.chains.set(key, chain);
+    if (this.chains.size > 4) this.chains.delete(this.chains.keys().next().value!);
+    return chain.digests[count]!;
   }
 }
+
+const EMPTY_CONVERSATION_DIGEST = createHash("sha256").update("").digest("hex");
 
 function extendDigest(prefix: string, frameHash: string): string {
   return createHash("sha256").update(prefix).update(frameHash).digest("hex");

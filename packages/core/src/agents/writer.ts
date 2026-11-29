@@ -5,6 +5,7 @@ import type { BookRules } from "../models/book-rules.js";
 import { buildWriterSystemPrompt } from "./writer-prompts.js";
 import { buildSettlerSystemPrompt, buildSettlerUserPrompt } from "./settler-prompts.js";
 import { createSettlementToolSchema } from "./settler-tool.js";
+import { verifyEntityEvidence } from "../state/story-identity.js";
 import { ChapterDraftToolSchema } from "./writer-tool.js";
 import { Type } from "@sinclair/typebox";
 import { applyStyleRepairs, continuityStyleHints, lintChapterStyle, styleRepairTargets } from "../style-linter.js";
@@ -226,12 +227,11 @@ export class WriterAgent extends BaseAgent {
     });
     const settlement = settleResult.settlement;
     const settleUsage = settleResult.usage;
-    const runtimeStateArtifacts = await this.buildRuntimeStateArtifactsIfPresent(
-      bookDir,
-      settlement.runtimeStateDelta,
-      resolvedLanguage,
-      chapterNumber,
-    );
+    const runtimeStateArtifacts = buildRuntimeStateArtifactsFromSnapshot({
+      snapshot: runtimeSnapshot,
+      delta: this.normalizeRuntimeStateDeltaChapter(settlement.runtimeStateDelta, chapterNumber),
+      language: resolvedLanguage,
+    });
     const resolvedRuntimeStateDelta = runtimeStateArtifacts?.resolvedDelta ?? settlement.runtimeStateDelta;
 
     // ── Merge into WriteChapterOutput ──
@@ -285,15 +285,13 @@ export class WriterAgent extends BaseAgent {
       allowNewHooks: input.allowNewHooks,
     });
     const settlement = settleResult.settlement;
-    const runtimeStateArtifacts = await this.buildRuntimeStateArtifactsIfPresent(
-      input.bookDir,
-      settlement.runtimeStateDelta,
-      resolvedLanguage,
-      input.chapterNumber,
-      input.allowReapply,
-      input.baselineChapter,
-      input.allowNewHooks,
-    );
+    const runtimeStateArtifacts = buildRuntimeStateArtifactsFromSnapshot({
+      snapshot: runtimeSnapshot,
+      delta: this.normalizeRuntimeStateDeltaChapter(settlement.runtimeStateDelta, input.chapterNumber),
+      language: resolvedLanguage,
+      allowReapply: input.allowReapply,
+      allowNewHooks: input.allowNewHooks,
+    });
 
     return {
       chapterNumber: input.chapterNumber,
@@ -374,6 +372,7 @@ export class WriterAgent extends BaseAgent {
     );
     const runtimeStateDelta = RuntimeStateDeltaSchema.parse({
       chapter: params.chapterNumber,
+      entityOps: result.entityOps,
       factOps: {
         upsert: result.factOps.upsert,
         expire: result.factOps.expire,
@@ -397,6 +396,7 @@ export class WriterAgent extends BaseAgent {
       },
     });
 
+    verifyEntityEvidence(runtimeStateDelta.entityOps ?? [], params.baselineSnapshot.currentState.entities ?? [], params.content);
     return {
       settlement: {
         postSettlement: result.postSettlement,
@@ -666,41 +666,6 @@ ${selectedContext || "- none"}\n`;
           }
         : undefined,
     };
-  }
-
-  private async buildRuntimeStateArtifactsIfPresent(
-    bookDir: string,
-    delta: RuntimeStateDelta,
-    language: "zh" | "en",
-    authoritativeChapterNumber?: number,
-    allowReapply?: boolean,
-    baselineChapter?: number,
-    allowNewHooks?: boolean,
-  ): Promise<RuntimeStateArtifacts> {
-    const safeDelta = authoritativeChapterNumber === undefined
-      ? delta
-      : this.normalizeRuntimeStateDeltaChapter(delta, authoritativeChapterNumber);
-    if (baselineChapter === undefined) {
-      return buildRuntimeStateArtifacts({
-        bookDir,
-        delta: safeDelta,
-        language,
-        allowReapply,
-        allowNewHooks,
-      });
-    }
-    const snapshot = await loadRuntimeStateSnapshotAtChapter({
-      bookDir,
-      chapterNumber: baselineChapter,
-      language,
-    });
-    return buildRuntimeStateArtifactsFromSnapshot({
-      snapshot,
-      delta: safeDelta,
-      language,
-      allowReapply,
-      allowNewHooks,
-    });
   }
 
   private async resolveRuntimeStateArtifactsForOutput(

@@ -1,3 +1,4 @@
+import { HookDependencyIndex } from "./hook-graph.js";
 import {
   ChapterSummariesStateSchema,
   CurrentStateStateSchema,
@@ -63,6 +64,8 @@ export function validateRuntimeState(input: {
       }
     }
 
+    if (hooks) for (const issue of new HookDependencyIndex(hooks.hooks).issues) issues.push({code:issue.code,message:issue.message,path:"hooks."+issue.hookId});
+
     if (chapterSummaries) {
       const seen = new Set<number>();
       for (const row of chapterSummaries.rows) {
@@ -74,6 +77,26 @@ export function validateRuntimeState(input: {
           });
         }
         seen.add(row.chapter);
+      }
+    }
+
+    if (currentState) {
+      const entities = new Map<string, NonNullable<typeof currentState.entities>[number]>();
+      for (const entity of currentState.entities ?? []) {
+        if (entities.has(entity.id)) issues.push({code:"duplicate_entity_id",message:"Duplicate entity ID: "+entity.id,path:"currentState.entities."+entity.id});
+        entities.set(entity.id,entity);
+        if (entity.sourceChapter > currentState.chapter || entity.aliases.some(alias=>alias.sourceChapter<entity.sourceChapter || alias.sourceChapter>currentState.chapter)) {
+          issues.push({code:"invalid_entity_timeline",message:"Entity or alias evidence falls outside its chapter history: "+entity.id,path:"currentState.entities."+entity.id});
+        }
+      }
+      for (const [index,fact] of currentState.facts.entries()) {
+        for (const [id,name] of [[fact.subjectId,fact.subject],[fact.objectEntityId,fact.object]] as const) {
+          if (id === undefined) continue;
+          const entity = entities.get(id);
+          if (!entity || entity.sourceChapter>fact.validFromChapter || (entity.name!==name && !entity.aliases.some(alias=>alias.name===name && alias.sourceChapter<=fact.validFromChapter))) {
+            issues.push({code:"invalid_fact_entity_reference",message:"Invalid fact entity reference: "+id,path:"currentState.facts."+index});
+          }
+        }
       }
     }
 

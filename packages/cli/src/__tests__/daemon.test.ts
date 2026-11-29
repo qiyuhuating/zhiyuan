@@ -8,6 +8,7 @@ const endMock = vi.fn();
 const createWriteStreamMock = vi.fn(() => ({ end: endMock }));
 const schedulerStartMock = vi.fn();
 const schedulerStopMock = vi.fn();
+const schedulerDrainMock = vi.fn(async()=>{});
 const logMock = vi.fn();
 const logErrorMock = vi.fn();
 
@@ -25,6 +26,8 @@ vi.mock("@actalk/inkos-core/pipeline/scheduler", () => ({
   Scheduler: class {
     start = schedulerStartMock;
     stop = schedulerStopMock;
+    drain = schedulerDrainMock;
+    isRunning = true;
   },
 }));
 
@@ -68,7 +71,6 @@ describe("daemon command", () => {
   });
 
   it("removes the pid file when startup fails after writing it", async () => {
-    readFileMock.mockRejectedValueOnce(new Error("missing pid"));
     writeFileMock.mockResolvedValue(undefined);
     unlinkMock.mockResolvedValue(undefined);
     schedulerStartMock.mockRejectedValueOnce(new Error("scheduler boot failed"));
@@ -78,6 +80,7 @@ describe("daemon command", () => {
       throw Object.assign(exitError, { code });
     }) as never);
 
+    const originalListeners=process.listeners("SIGTERM");
     const { upCommand } = await import("../commands/daemon.js");
 
     await expect(
@@ -85,9 +88,34 @@ describe("daemon command", () => {
     ).rejects.toMatchObject({ code: 1 });
 
     const pidPath = join("/project", "inkos.pid");
-    expect(writeFileMock).toHaveBeenCalledWith(pidPath, expect.any(String), "utf-8");
+    expect(writeFileMock).toHaveBeenCalledWith(pidPath, expect.any(String), {encoding:"utf-8",flag:"wx"});
+    expect(schedulerDrainMock).toHaveBeenCalledTimes(1);
+    expect(schedulerDrainMock.mock.invocationCallOrder[0]).toBeLessThan(unlinkMock.mock.invocationCallOrder[0]!);
     expect(unlinkMock).toHaveBeenCalledWith(pidPath);
 
+    expect(process.listeners("SIGTERM")).toEqual(originalListeners);
     exitSpy.mockRestore();
   });
+});
+
+it("retains the PID file until admitted operations drain after shutdown",async()=>{
+  vi.clearAllMocks();
+  vi.resetModules();
+  writeFileMock.mockResolvedValue(undefined);
+  unlinkMock.mockResolvedValue(undefined);
+  schedulerStartMock.mockResolvedValue(undefined);
+  let release!:()=>void;
+  schedulerDrainMock.mockImplementationOnce(()=>new Promise<void>(resolve=>{release=resolve;}));
+  const originalListeners=process.listeners("SIGTERM");
+  const {upCommand}=await import("../commands/daemon.js");
+  const running=upCommand.parseAsync(["node","up","--quiet"]);
+  await vi.waitFor(()=>expect(schedulerStartMock).toHaveBeenCalledTimes(1));
+  const added=process.listeners("SIGTERM").find(listener=>!originalListeners.includes(listener))!;
+  added("SIGTERM");
+  await vi.waitFor(()=>expect(schedulerDrainMock).toHaveBeenCalledTimes(1));
+  expect(unlinkMock).not.toHaveBeenCalled();
+  release();
+  await running;
+  expect(unlinkMock).toHaveBeenCalledWith(join("/project","inkos.pid"));
+  expect(process.listeners("SIGTERM")).toEqual(originalListeners);
 });

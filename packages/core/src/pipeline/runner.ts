@@ -1350,7 +1350,6 @@ export class PipelineRunner {
     // 4. Save the final chapter and truth files from a single persistence source
     this.logStage(stageLanguage, { zh: "落盘最终章节", en: "persisting final chapter" });
     this.logStage(stageLanguage, { zh: "生成最终真相文件", en: "rebuilding final truth files" });
-    const chapterIndexBeforePersist = await this.state.loadChapterIndex(bookId);
     let persistenceOutput = await this.buildPersistenceOutput(
       bookId,
       book,
@@ -1405,6 +1404,8 @@ export class PipelineRunner {
       logWarn: (message) => this.logWarn(pipelineLang, message),
       logger: this.config.logger,
     });
+    this.throwIfOperationAborted();
+    totalUsage = PipelineRunner.addUsage(totalUsage, truthValidation.tokenUsage);
     persistenceOutput = truthValidation.persistenceOutput;
     if (!truthValidation.validation.consistent || truthValidation.validation.reconciliationRequired) {
       auditResult = {

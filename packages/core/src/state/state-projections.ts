@@ -35,7 +35,7 @@ export function renderHooksProjection(
           hook.status,
           hook.lastAdvancedChapter,
           hook.expectedPayoff,
-          hook.notes,
+          [hook.notes,hook.dependsOn?.length ? (language==="en"?"Prerequisites: ":"前置伏笔：")+hook.dependsOn.join(", ") : "",hook.paysOffInArc ? (language==="en"?"Planned arc: ":"计划回收篇章：")+hook.paysOffInArc : ""].filter(Boolean).join(" | "),
         ].map(escapeTableCell).join(" | ")
       } |`);
 
@@ -91,16 +91,16 @@ export function renderCurrentStateProjection(
         "| --- | --- | --- | --- | --- |",
       ];
   const facts = state.facts
-    .filter((fact) => fact.validUntilChapter === null || fact.validUntilChapter >= state.chapter)
+    .filter((fact) => fact.validFromChapter<=state.chapter && (fact.validUntilChapter === null || fact.validUntilChapter >= state.chapter))
     .sort((left, right) => (
       left.subject.localeCompare(right.subject)
       || left.predicate.localeCompare(right.predicate)
       || left.object.localeCompare(right.object)
     ))
     .map((fact) => `| ${[
-      fact.subject,
+      fact.subjectId ? fact.subject+" ["+fact.subjectId+"]" : fact.subject,
       fact.predicate,
-      fact.object,
+      fact.objectEntityId ? fact.object+" ["+fact.objectEntityId+"]" : fact.object,
       fact.validFromChapter,
       fact.sourceChapter,
     ].map(escapeTableCell).join(" | ")} |`);
@@ -113,6 +113,7 @@ export function renderCurrentStateProjection(
     ...headers,
     ...facts,
     "",
+    ...(state.entities?.length ? [language==="en"?"## Registered identities":"## 已登记身份", "", ...state.entities.filter(entity=>entity.sourceChapter<=state.chapter).map(entity=>JSON.stringify({...entity,aliases:entity.aliases.filter(alias=>alias.sourceChapter<=state.chapter)})), ""] : []),
   ].join("\n");
 }
 

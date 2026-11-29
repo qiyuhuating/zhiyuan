@@ -93,8 +93,12 @@ export async function prepareMemorySelection(params: {
   const searchIndex = new LocalSearchIndex(dbPath);
   let hits: SearchHit[];
   try {
-    searchIndex.replaceScope(STORY_MEMORY_SCOPE, documents);
-    hits = searchIndex.search(retrievalQuery, { scope: STORY_MEMORY_SCOPE, limit: 200 });
+    searchIndex.refreshDocumentScope(STORY_MEMORY_SCOPE, documents);
+    const byId = new Map(documents.map(document => [document.id, document]));
+    hits = searchIndex.searchRanks(retrievalQuery, { scope: STORY_MEMORY_SCOPE, limit: 200 }).flatMap(({ id, score }) => {
+      const document = byId.get(id);
+      return document ? [{ ...document, score }] : [];
+    });
   } finally {
     searchIndex.close();
   }
@@ -204,7 +208,7 @@ function buildMemorySearchDocuments(input: {
       kind: "hook",
       source: `story/pending_hooks.md#${hook.hookId}`,
       title: [hook.hookId, hook.type].filter(Boolean).join(" "),
-      body: [hook.status, hook.expectedPayoff, hook.notes].filter(Boolean).join("\n"),
+      body: [hook.status, hook.expectedPayoff, hook.notes, ...(hook.dependsOn ?? []), hook.paysOffInArc].filter(Boolean).join("\n"),
       metadata: { hookId: hook.hookId },
     })),
     ...input.volumeSummaries.map((summary, index) => ({

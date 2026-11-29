@@ -1,4 +1,4 @@
-import type { ActionPayload, ActionSource, AgentSessionResult, PlayMode, RequestedIntent, SessionKind, WorkManifest } from "@actalk/inkos-core";
+import type { ActionPayload, ActionSource, AgentExecutionMode, AgentSessionResult, PlayMode, RequestedIntent, SessionKind, WorkManifest } from "@actalk/inkos-core";
 export type StudioCompletionStatus = NonNullable<AgentSessionResult["completion"]>["status"];
 
 export interface ChatAttachmentPayload {
@@ -11,6 +11,7 @@ export interface ChatAttachmentPayload {
 
 export interface SendMessageOptions {
   readonly retryOfRequestId?: string;
+  readonly executionMode?: AgentExecutionMode;
   readonly activeBookId?: string;
   readonly sessionKind?: SessionKind;
   readonly profileId?: string;

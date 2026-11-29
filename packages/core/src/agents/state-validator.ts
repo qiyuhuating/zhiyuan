@@ -1,11 +1,15 @@
 import { BaseAgent } from "./base.js";
 import { StateValidationToolSchema } from "./state-validation-tool.js";
 import type { Observation } from "../models/observation.js";
+import type { TokenUsage } from "./writer.js";
+import { renderProjectionComparison } from "../state/projection-delta.js";
+import { recordExecutionEvidence } from "../harness/execution-evidence.js";
 
 export interface ValidationResult {
   readonly observations: ReadonlyArray<Observation>;
   readonly consistent: boolean;
   readonly reconciliationRequired: boolean;
+  readonly tokenUsage?: TokenUsage;
 }
 
 export interface StateValidationAuthorityContext {
@@ -48,27 +52,23 @@ Do not rewrite the chapter or silently resolve contradictory sources. A hook mar
 
     const authorityBlock = this.buildAuthorityContextBlock(authorityContext);
 
+    const state = renderProjectionComparison("State Card",oldState,newState);
+    const hooks = renderProjectionComparison("Hooks",oldHooks,newHooks);
+    recordExecutionEvidence("state-validation-input",{chapterNumber,stateMode:state.mode,hooksMode:hooks.mode,
+      fullProjectionTokens:state.fullTokens+hooks.fullTokens,selectedProjectionTokens:state.selectedTokens+hooks.selectedTokens});
     const userPrompt = `Chapter ${chapterNumber} validation:
 
 ${authorityBlock}
 
-## Previous State Card
-${oldState}
+${state.text}
 
-## Proposed State Card
-${newState}
-
-## Previous Hooks
-${oldHooks}
-
-## Proposed Hooks
-${newHooks}
+${hooks.text}
 
 ## Chapter Text (for reference)
 ${chapterContent}`;
 
     try {
-      const { result } = await this.submitStructured(
+      const { result, usage } = await this.submitStructured(
         [
           { role: "system", content: systemPrompt },
           { role: "user", content: userPrompt },
@@ -89,6 +89,7 @@ ${chapterContent}`;
         observations: result.reportMarkdown.trim() ? [{code:result.reconciliationRequired ? "state-reconciliation" : "state-projection-review",summary:result.reportMarkdown.trim(),evidence:[]}] : [],
         consistent: !result.reconciliationRequired,
         reconciliationRequired: result.reconciliationRequired,
+        tokenUsage: usage,
       };
     } catch (error) {
       this.log?.warn(`State reconciliation review unavailable: ${error}`);

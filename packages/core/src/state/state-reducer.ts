@@ -12,6 +12,8 @@ import {
   type StateManifest,
 } from "../models/runtime-state.js";
 import { validateRuntimeState } from "./state-validator.js";
+import { applyStoryEntities, StoryIdentityIndex, factValidAt } from "./story-identity.js";
+import { HookDependencyIndex } from "./hook-graph.js";
 
 export interface RuntimeStateSnapshot {
   readonly manifest: StateManifest;
@@ -75,7 +77,14 @@ export function applyRuntimeStateDelta(params: {
 function applyHookOps(hooksState: HooksState, delta: RuntimeStateDelta): HooksState {
   const hooksById = new Map(hooksState.hooks.map((hook) => [hook.hookId, { ...hook }]));
 
+  const originallyResolved = new Set(hooksState.hooks.filter(hook=>hook.status==="resolved").map(hook=>hook.hookId));
+  const resolves = new Set(delta.hookOps.resolve);
+  if (delta.hookOps.defer.some(id=>resolves.has(id))) throw Object.assign(new Error("Cannot resolve and defer the same hook in one chapter."),{code:"HOOK_OPERATION_CONFLICT"});
+  const upserts = new Set<string>();
   for (const hook of delta.hookOps.upsert) {
+    if (upserts.has(hook.hookId)) throw new Error("Duplicate hook upsert: "+hook.hookId);
+    upserts.add(hook.hookId);
+    if (hook.startChapter>hook.lastAdvancedChapter || hook.lastAdvancedChapter>delta.chapter) throw Object.assign(new Error("Hook chronology exceeds current chapter: "+hook.hookId),{code:"HOOK_TIMELINE_INVALID"});
     const sameHook = hooksById.get(hook.hookId);
     if (sameHook) {
       hooksById.set(sameHook.hookId, mergeHookRecord(sameHook, hook));
@@ -85,12 +94,16 @@ function applyHookOps(hooksState: HooksState, delta: RuntimeStateDelta): HooksSt
     hooksById.set(hook.hookId, { ...hook });
   }
 
+  for (const hookId of delta.hookOps.mention) {
+    if (!hooksById.has(hookId)) throw new Error("cannot mention unknown hook "+hookId);
+  }
   for (const hookId of delta.hookOps.resolve) {
     const existing = hooksById.get(hookId);
     if (!existing) {
       throw new Error(`cannot resolve unknown hook ${hookId}`);
     }
     if (existing.status === "superseded") throw Object.assign(new Error(`Cannot resolve superseded hook ${hookId}`), { code: "HOOK_SUPERSEDED" });
+    if (existing.status === "resolved") continue;
     hooksById.set(hookId, {
       ...existing,
       status: "resolved",
@@ -104,6 +117,7 @@ function applyHookOps(hooksState: HooksState, delta: RuntimeStateDelta): HooksSt
       throw new Error(`cannot defer unknown hook ${hookId}`);
     }
     if (existing.status === "superseded") throw Object.assign(new Error(`Cannot defer superseded hook ${hookId}`), { code: "HOOK_SUPERSEDED" });
+    if (existing.status === "resolved") throw Object.assign(new Error("Cannot defer resolved hook "+hookId),{code:"HOOK_RESOLVED_HISTORY"});
     hooksById.set(hookId, {
       ...existing,
       status: "deferred",
@@ -112,6 +126,13 @@ function applyHookOps(hooksState: HooksState, delta: RuntimeStateDelta): HooksSt
     });
   }
 
+  const graph = new HookDependencyIndex([...hooksById.values()]);
+  if (graph.issues.length) throw Object.assign(new Error(graph.issues[0]!.message),{code:graph.issues[0]!.code});
+  for (const hook of hooksById.values()) {
+    if (hook.status!=="resolved" || originallyResolved.has(hook.hookId)) continue;
+    const blocked=graph.blockedBy(hook.hookId);
+    if (blocked.length) throw Object.assign(new Error("Unresolved prerequisites for "+hook.hookId+": "+blocked.map(dep=>dep.hookId).join(", ")),{code:"HOOK_PREREQUISITE_UNRESOLVED"});
+  }
   return {
     hooks: [...hooksById.values()].sort((left, right) => (
       left.startChapter - right.startChapter
@@ -128,16 +149,19 @@ function mergeHookRecord(existing: HookRecord, incoming: HookRecord): HookRecord
     if (!incoming.notes.trim()) throw Object.assign(new Error(`Withdrawal authority is required for ${existing.hookId}`), { code: "HOOK_WITHDRAWAL_REASON_REQUIRED" });
     return { ...existing, status: "superseded", notes: `${existing.notes}\n${incoming.notes.trim()}`.trim() };
   }
+  if (existing.status === "resolved") return existing;
   const advanced = Math.max(existing.lastAdvancedChapter, incoming.lastAdvancedChapter);
 
   return {
     ...existing,
-    startChapter: Math.min(existing.startChapter, incoming.startChapter),
+    startChapter: existing.startChapter,
     type: incoming.type.trim() || existing.type,
-    status: existing.status === "resolved" ? "resolved" : incoming.status,
+    status: incoming.status,
     lastAdvancedChapter: advanced,
     expectedPayoff: incoming.expectedPayoff.trim() || existing.expectedPayoff,
     notes: incoming.notes.trim() || existing.notes,
+    ...(incoming.dependsOn !== undefined ? {dependsOn:incoming.dependsOn} : {}),
+    ...(incoming.paysOffInArc !== undefined ? {paysOffInArc:incoming.paysOffInArc} : {}),
   };
 }
 
@@ -145,49 +169,74 @@ function applyFactOps(
   currentState: CurrentStateState,
   delta: RuntimeStateDelta,
 ): CurrentStateState {
-  const nextFacts = currentState.facts.map((fact) => ({ ...fact }));
-  const active = (fact: CurrentStateState["facts"][number]) => (
-    fact.validUntilChapter === null || fact.validUntilChapter >= delta.chapter
-  );
-  const sameKey = (
-    fact: CurrentStateState["facts"][number],
-    selector: { readonly subject: string; readonly predicate: string; readonly object?: string },
-  ) => fact.subject === selector.subject.trim()
-    && fact.predicate === selector.predicate.trim()
-    && (selector.object === undefined || fact.object === selector.object.trim());
-
+  const entities = delta.entityOps?.length
+    ? applyStoryEntities(currentState.entities ?? [],delta.entityOps,delta.chapter)
+    : currentState.entities;
+  const identities = new StoryIdentityIndex(entities);
+  const nextFacts = currentState.facts.map(fact => ({...fact}));
+  type Fact = CurrentStateState["facts"][number];
+  const active = new Map<string, Fact[]>();
+  const removed = new Set<Fact>();
+  // Identity and raw name occupy separate namespaces; legacy facts are not
+  // silently linked to identities created after the original evidence.
+  const key = (subject: string, predicate: string, id?: string) => JSON.stringify([id ? "entity" : "name",id ?? subject,predicate]);
+  const factKey = (fact: Fact) => key(fact.subject,fact.predicate,fact.subjectId);
+  for (const fact of nextFacts) {
+    if (!factValidAt(fact,delta.chapter)) continue;
+    const k = factKey(fact);
+    const bucket = active.get(k);
+    if (bucket) bucket.push(fact); else active.set(k,[fact]);
+  }
+  const objectMatches = (fact: Fact, object: string | undefined, id: string | undefined) =>
+    id !== undefined ? fact.objectEntityId === id : object === undefined || (!fact.objectEntityId && fact.object === object);
+  const expire = (fact: Fact) => {
+    // A chapter-granularity revision has no interval before its own start.
+    if (fact.validFromChapter === delta.chapter) removed.add(fact);
+    else fact.validUntilChapter = delta.chapter-1;
+  };
   for (const selector of delta.factOps.expire) {
-    for (const fact of nextFacts) {
-      if (active(fact) && sameKey(fact, selector)) fact.validUntilChapter = Math.max(0, delta.chapter - 1);
-    }
-  }
-
-  for (const input of delta.factOps.upsert) {
-    const fact = {
-      subject: input.subject.trim(),
-      predicate: input.predicate.trim(),
-      object: input.object.trim(),
-    };
-    const exact = nextFacts.some((candidate) => active(candidate) && sameKey(candidate, fact));
-    if (exact) continue;
-    for (const candidate of nextFacts) {
-      if (active(candidate) && candidate.subject === fact.subject && candidate.predicate === fact.predicate) {
-        candidate.validUntilChapter = Math.max(0, delta.chapter - 1);
-      }
-    }
-    nextFacts.push({
-      ...fact,
-      validFromChapter: delta.chapter,
-      validUntilChapter: null,
-      sourceChapter: delta.chapter,
+    const subject = selector.subject.trim();
+    // Keep legacy name-keyed facts editable without silently assigning an ID.
+    const rawKey = key(subject,selector.predicate.trim());
+    const subjectId = selector.subjectId === undefined && active.has(rawKey)
+      ? undefined : identities.reference(subject,selector.subjectId,delta.chapter)?.id;
+    const object = selector.object?.trim();
+    if (selector.objectEntityId && object === undefined) throw new Error("An object entity selector requires its name.");
+    const objectEntityId = selector.objectEntityId === undefined ? undefined : identities.reference(object!,selector.objectEntityId,delta.chapter)?.id;
+    const k = key(subject,selector.predicate.trim(),subjectId);
+    const bucket = active.get(k) ?? [];
+    const remaining = bucket.filter(fact => {
+      if (!objectMatches(fact,object,objectEntityId)) return true;
+      expire(fact);
+      return false;
     });
+    if (remaining.length) active.set(k,remaining); else active.delete(k);
   }
-
+  for (const input of delta.factOps.upsert) {
+    const subject = input.subject.trim(), predicate = input.predicate.trim(), object = input.object.trim();
+    const rawKey = key(subject,predicate);
+    const subjectEntity = input.subjectId === undefined && active.has(rawKey)
+      ? undefined : identities.reference(subject,input.subjectId,delta.chapter);
+    // Literal values are not implicitly interpreted as entities.
+    const objectEntity = input.objectEntityId === undefined ? undefined : identities.reference(object,input.objectEntityId,delta.chapter);
+    const k = key(subject,predicate,subjectEntity?.id);
+    const bucket = active.get(k) ?? [];
+    if (bucket.some(fact=>objectMatches(fact,object,objectEntity?.id))) continue;
+    for (const fact of bucket) expire(fact);
+    const fact: Fact = {
+      subject:subjectEntity?.name ?? subject,predicate,object:objectEntity?.name ?? object,
+      ...(subjectEntity ? {subjectId:subjectEntity.id} : {}),
+      ...(objectEntity ? {objectEntityId:objectEntity.id} : {}),
+      validFromChapter:delta.chapter,validUntilChapter:null,sourceChapter:delta.chapter,
+    };
+    nextFacts.push(fact);
+    active.set(k,[fact]);
+  }
   return {
-    chapter: delta.chapter,
-    facts: nextFacts.sort((left, right) => (
-      left.predicate.localeCompare(right.predicate)
-      || left.object.localeCompare(right.object)
+    chapter:delta.chapter,
+    ...(entities ? {entities} : {}),
+    facts: (removed.size ? nextFacts.filter(fact=>!removed.has(fact)) : nextFacts).sort((left,right)=>(
+      left.predicate.localeCompare(right.predicate) || left.object.localeCompare(right.object)
     )),
   };
 }

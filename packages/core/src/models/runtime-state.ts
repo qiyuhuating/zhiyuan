@@ -55,6 +55,34 @@ export const ChapterSummariesStateSchema = z.object({
 
 export type ChapterSummariesState = z.infer<typeof ChapterSummariesStateSchema>;
 
+const EntityIdSchema = z.string().min(1).max(128).regex(/^[a-z0-9][a-z0-9._-]*$/i);
+const EntityNameSchema = z.string().trim().min(1);
+const EntityKindSchema = z.enum(["character", "place", "organization", "object", "other"]);
+const EntityEvidenceSchema = z.object({
+  name: EntityNameSchema,
+  evidence: z.string().trim().min(1),
+  sourceChapter: z.number().int().min(0),
+}).strict();
+
+export const StoryEntitySchema = z.object({
+  id: EntityIdSchema,
+  kind: EntityKindSchema,
+  name: EntityNameSchema,
+  evidence: z.string().trim().min(1),
+  sourceChapter: z.number().int().min(0),
+  aliases: z.array(EntityEvidenceSchema),
+}).strict();
+export type StoryEntity = z.infer<typeof StoryEntitySchema>;
+
+export const StoryEntityInputSchema = z.object({
+  id: EntityIdSchema,
+  kind: EntityKindSchema,
+  name: EntityNameSchema,
+  evidence: z.string().trim().min(1),
+  aliases: z.array(EntityEvidenceSchema.omit({sourceChapter:true})),
+}).strict();
+export type StoryEntityInput = z.infer<typeof StoryEntityInputSchema>;
+
 export const CurrentStateFactSchema = z.object({
   subject: z.string().min(1),
   predicate: z.string().min(1),
@@ -62,6 +90,8 @@ export const CurrentStateFactSchema = z.object({
   validFromChapter: z.number().int().min(0),
   validUntilChapter: z.number().int().min(0).nullable(),
   sourceChapter: z.number().int().min(0),
+  subjectId: EntityIdSchema.optional(),
+  objectEntityId: EntityIdSchema.optional(),
 }).strict();
 
 export type CurrentStateFact = z.infer<typeof CurrentStateFactSchema>;
@@ -69,11 +99,14 @@ export type CurrentStateFact = z.infer<typeof CurrentStateFactSchema>;
 export const CurrentStateStateSchema = z.object({
   chapter: z.number().int().min(0),
   facts: z.array(CurrentStateFactSchema),
+  entities: z.array(StoryEntitySchema).optional(),
 }).strict();
 
 export type CurrentStateState = z.infer<typeof CurrentStateStateSchema>;
 
 export const StateFactInputSchema = z.object({
+  subjectId: EntityIdSchema.optional(),
+  objectEntityId: EntityIdSchema.optional(),
   subject: z.string().min(1),
   predicate: z.string().min(1),
   object: z.string().min(1),
@@ -82,6 +115,8 @@ export const StateFactInputSchema = z.object({
 export type StateFactInput = z.infer<typeof StateFactInputSchema>;
 
 export const StateFactSelectorSchema = z.object({
+  subjectId: EntityIdSchema.optional(),
+  objectEntityId: EntityIdSchema.optional(),
   subject: z.string().min(1),
   predicate: z.string().min(1),
   object: z.string().min(1).optional(),
@@ -106,6 +141,8 @@ export const HookOpsSchema = z.object({
 export type HookOps = z.infer<typeof HookOpsSchema>;
 
 export const NewHookCandidateSchema = z.object({
+  dependsOn: z.array(z.string().min(1)).optional(),
+  paysOffInArc: z.string().optional(),
   type: z.string().min(1),
   expectedPayoff: z.string().min(1),
   notes: z.string(),
@@ -116,6 +153,7 @@ export type NewHookCandidate = z.infer<typeof NewHookCandidateSchema>;
 export const RuntimeStateDeltaSchema = z.object({
   chapter: z.number().int().min(1),
   factOps: StateFactOpsSchema,
+  entityOps: z.array(StoryEntityInputSchema).optional(),
   hookOps: HookOpsSchema,
   newHookCandidates: z.array(NewHookCandidateSchema),
   chapterSummary: ChapterSummaryRowSchema.optional(),

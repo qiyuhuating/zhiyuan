@@ -74,3 +74,21 @@ describe("InkOS agent trajectory metadata", () => {
     });
   });
 });
+
+it("pins concurrent delegated calls to their admitting main turn", async () => {
+  await runWithAgentTrajectory({conversationId:"conversation",runId:"run",agentRole:"main"},async()=>{
+    expect(beginAgentModelCall()?.piTurnIndex).toBe(1);
+    let release!:()=>void;
+    const gate=new Promise<void>(resolve=>{release=resolve;});
+    const first=runWithAgentTrajectoryRole("subagent",async()=>{
+      await gate;
+      return [beginAgentModelCall(),await runWithAgentTrajectoryRole("workflow",async()=>beginAgentModelCall())];
+    },"tool-first");
+    expect(beginAgentModelCall()?.piTurnIndex).toBe(2);
+    const second=runWithAgentTrajectoryRole("subagent",async()=>beginAgentModelCall(),"tool-second");
+    release();
+    for(const trace of await first) expect(trace).toMatchObject({piTurnIndex:1,parentToolCallId:"tool-first"});
+    expect(await second).toMatchObject({piTurnIndex:2,parentToolCallId:"tool-second"});
+    expect(beginAgentModelCall()?.piTurnIndex).toBe(3);
+  });
+});
