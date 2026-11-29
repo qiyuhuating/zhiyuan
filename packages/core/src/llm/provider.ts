@@ -538,7 +538,10 @@ export function __resetFixedTemperatureWarnings(): void {
 
 export function estimateTextTokens(text: string): number {
   if (!text) return 0;
-  const cjk = text.match(/[\u3400-\u9fff]/g)?.length ?? 0;
+  let cjk = 0;
+  const runs = /[\u3400-\u9fff]+/g;
+  let match: RegExpExecArray | null;
+  while ((match = runs.exec(text)) !== null) cjk += match[0].length;
   const nonCjk = text.length - cjk;
   return Math.ceil(cjk + nonCjk / 4);
 }

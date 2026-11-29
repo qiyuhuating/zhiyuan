@@ -8,6 +8,7 @@ import {
   LocalSearchIndex,
   splitMarkdownForSearch,
   type SearchDocument,
+  type MarkdownSearchSegment,
 } from "../retrieval/local-search.js";
 
 export interface RetrieveMaterialsInput {
@@ -40,10 +41,39 @@ export async function retrieveMaterials(
   input: RetrieveMaterialsInput,
 ): Promise<RetrievedMaterial[]> {
   const assets = await listMaterialAssets(projectRoot);
+  const sources: Array<{ asset: MaterialAsset; segments: ReadonlyArray<MarkdownSearchSegment> }> = [];
+  const identities: string[][] = [];
+  let stable = true;
+  for (const { value: asset, revision: metadataRevision } of assets) {
+    const { value: segments, revision: markdownRevision } = await materialSegments.readVersioned(safeChildPath(projectRoot, asset.markdownPath));
+    sources.push({ asset, segments });
+    if (metadataRevision === undefined || markdownRevision === undefined) stable = false;
+    else identities.push([metadataRevision, asset.markdownPath, markdownRevision]);
+  }
+  const revision = stable ? JSON.stringify(["material-projection-v1", identities]) : undefined;
+  const searchIndex = new LocalSearchIndex(join(projectRoot, ".inkos", "retrieval.db"));
+  try {
+    searchIndex.refreshScope(MATERIAL_SCOPE, revision, () => buildMaterialDocuments(sources));
+    const limit = normalizeLimit(input.limit);
+    const ranked = searchIndex.search(input.query, {
+      scope: MATERIAL_SCOPE,
+      kinds: input.purpose ? [`material:${input.purpose}`] : undefined,
+      limit: Math.min(MAX_LIMIT * 4, limit * 4),
+    }).map((hit) => materialFromHit(hit.metadata, hit.score, hit.body));
+    const seen = new Set<string>();
+    return ranked.filter((result) => {
+      if (seen.has(result.id)) return false;
+      seen.add(result.id);
+      return true;
+    }).slice(0, limit);
+  } finally {
+    searchIndex.close();
+  }
+}
+
+function buildMaterialDocuments(sources: ReadonlyArray<{ asset: MaterialAsset; segments: ReadonlyArray<MarkdownSearchSegment> }>): SearchDocument[] {
   const documents: SearchDocument[] = [];
-  for (const asset of assets) {
-    const markdownPath = safeChildPath(projectRoot, asset.markdownPath);
-    const segments = await materialSegments.read(markdownPath);
+  for (const { asset, segments } of sources) {
     const normalizedPath = toPosixPath(asset.markdownPath);
     segments.forEach((segment, index) => {
       documents.push({
@@ -66,28 +96,10 @@ export async function retrieveMaterials(
       });
     });
   }
-
-  const searchIndex = new LocalSearchIndex(join(projectRoot, ".inkos", "retrieval.db"));
-  try {
-    searchIndex.replaceScope(MATERIAL_SCOPE, documents);
-    const limit = normalizeLimit(input.limit);
-    const ranked = searchIndex.search(input.query, {
-      scope: MATERIAL_SCOPE,
-      kinds: input.purpose ? [`material:${input.purpose}`] : undefined,
-      limit: Math.min(MAX_LIMIT * 4, limit * 4),
-    }).map((hit) => materialFromHit(hit.metadata, hit.score, hit.body));
-    const seen = new Set<string>();
-    return ranked.filter((result) => {
-      if (seen.has(result.id)) return false;
-      seen.add(result.id);
-      return true;
-    }).slice(0, limit);
-  } finally {
-    searchIndex.close();
-  }
+  return documents;
 }
 
-async function listMaterialAssets(projectRoot: string): Promise<MaterialAsset[]> {
+async function listMaterialAssets(projectRoot: string): Promise<Array<{ value: MaterialAsset; revision?: string }>> {
   const materialsDir = join(projectRoot, ".inkos", "materials");
   let entries: string[] = [];
   try {
@@ -96,10 +108,10 @@ async function listMaterialAssets(projectRoot: string): Promise<MaterialAsset[]>
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
-  const assets: MaterialAsset[] = [];
-  for (const entry of entries) {
+  const assets: Array<{ value: MaterialAsset; revision?: string }> = [];
+  for (const entry of entries.sort()) {
     if (!entry.endsWith(".json")) continue;
-    assets.push(await materialMetadata.read(join(materialsDir, entry)));
+    assets.push(await materialMetadata.readVersioned(join(materialsDir, entry)));
   }
   return assets;
 }

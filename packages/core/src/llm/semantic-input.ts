@@ -10,6 +10,21 @@ export function semanticInputBudget(
   return Math.max(1, contextWindow - options.reservedOutputTokens - overhead);
 }
 
+/** Longest code-point-aligned prefix within the existing estimated-token budget. */
+export function prefixByEstimatedTokens(text: string, budgetTokens: number): string {
+  const capacity = budgetTokens * 4;
+  let index = 0, units = 0;
+  while (index < text.length) {
+    const cp = text.codePointAt(index)!;
+    const width = cp > 0xffff ? 2 : 1;
+    const cost = cp >= 0x3400 && cp <= 0x9fff ? 4 : width;
+    if (units + cost > capacity) break;
+    index += width;
+    units += cost;
+  }
+  return index === text.length ? text : text.slice(0, index);
+}
+
 /** Lossless Unicode split; prefer record/line boundaries without rescanning
  * growing strings or materializing a code-point array for oversized records. */
 export function splitTextByEstimatedTokens(text: string, budgetTokens: number): string[] {

@@ -25,6 +25,7 @@ import {FilmRequirementsSchema}from'../interactive-film/delivery-requirements.js
 
 import { retrieveMaterials } from "../materials/retrieve.js";
 import { estimateTextTokens } from "../llm/provider.js";
+import { prefixByEstimatedTokens } from "../llm/semantic-input.js";
 import {
   bindBookReference,
   listBookReferences,
@@ -964,18 +965,8 @@ export function createRetrieveMaterialTool(projectRoot: string): AgentTool<typeo
           + "path: " + result.markdownPath + ":" + result.charStart + "-" + result.charEnd + "\n";
         const allowance = Math.min(1200, remaining - estimateTextTokens(pointer) - 120);
         if (allowance <= 0) { omitted++; continue; }
-        let excerpt = extracted;
-        const partial = estimateTextTokens(excerpt) > allowance;
-        if (partial) {
-          const chars = Array.from(excerpt);
-          let low = 0, high = chars.length;
-          while (low < high) {
-            const mid = Math.ceil((low + high) / 2);
-            if (estimateTextTokens(chars.slice(0, mid).join("")) <= allowance) low = mid;
-            else high = mid - 1;
-          }
-          excerpt = chars.slice(0, low).join("");
-        }
+        const excerpt = prefixByEstimatedTokens(extracted, allowance);
+        const partial = excerpt.length !== extracted.length;
         const block = pointer + (partial ? "[Partial excerpt; path identifies the complete source span]\n" : "") + excerpt;
         const tokens = estimateTextTokens(block + "\n\n");
         if (tokens > remaining - 100) { omitted++; continue; }

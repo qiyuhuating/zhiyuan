@@ -25,6 +25,10 @@ export class FingerprintFileCache<T> {
   }
 
   async read(path: string): Promise<T> {
+    return (await this.readVersioned(path)).value;
+  }
+
+  async readVersioned(path: string): Promise<{ value: T; revision?: string }> {
     const key = resolve(path);
     let before: BigIntStats;
     try {
@@ -38,7 +42,7 @@ export class FingerprintFileCache<T> {
     if (cached?.fingerprint === identity) {
       this.entries.delete(key);
       this.entries.set(key, cached);
-      return cached.value;
+      return { value: cached.value, revision: identity };
     }
     this.remove(key);
     const text = await readFile(key, "utf8");
@@ -46,13 +50,14 @@ export class FingerprintFileCache<T> {
     const after = await stat(key, { bigint: true });
     const bytes = Number(after.size);
     // Don't cache a read that raced a write or an atomic replacement.
-    if (identity !== fingerprint(after) || bytes > this.maxBytes) return value;
+    if (identity !== fingerprint(after)) return { value };
+    if (bytes > this.maxBytes) return { value, revision: identity };
     this.remove(key);
     while (this.entries.size >= this.maxEntries || this.bytes + bytes > this.maxBytes) {
       this.remove(this.entries.keys().next().value!);
     }
     this.entries.set(key, { fingerprint: identity, bytes, value });
     this.bytes += bytes;
-    return value;
+    return { value, revision: identity };
   }
 }

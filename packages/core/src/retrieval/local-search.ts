@@ -43,7 +43,15 @@ export class LocalSearchIndex {
     this.initializeSchema();
   }
 
-  replaceScope(scope: string, documents: ReadonlyArray<SearchDocument>): void {
+  /** Skip rebuilding an unchanged projection without taking a write lock. */
+  refreshScope(scope: string, revision: string | undefined, build: () => ReadonlyArray<SearchDocument>): void {
+    if (revision !== undefined && this.db.prepare(
+      "SELECT 1 FROM retrieval_scope_revisions WHERE scope = ? AND revision = ?",
+    ).get(scope, revision)) return;
+    this.replaceScope(scope, build(), revision);
+  }
+
+  replaceScope(scope: string, documents: ReadonlyArray<SearchDocument>, revision?: string): void {
     const normalized = documents.map((document) => normalizeDocument(document, scope));
     const keepIds = new Set(normalized.map((document) => document.id));
     const upsert = this.db.prepare(`
@@ -91,6 +99,11 @@ export class LocalSearchIndex {
       }
       for (const row of existing) {
         if (!keepIds.has(row.id)) remove.run(scope, row.id);
+      }
+      if (revision !== undefined) {
+        this.db.prepare("INSERT INTO retrieval_scope_revisions(scope, revision) VALUES (?, ?) ON CONFLICT(scope) DO UPDATE SET revision = excluded.revision").run(scope, revision);
+      } else {
+        this.db.prepare("DELETE FROM retrieval_scope_revisions WHERE scope = ?").run(scope);
       }
       this.db.exec("COMMIT");
     } catch (error) {
@@ -173,6 +186,20 @@ export class LocalSearchIndex {
         UNIQUE(scope, document_id)
       );
 
+      CREATE TABLE IF NOT EXISTS retrieval_scope_revisions (
+        scope TEXT PRIMARY KEY,
+        revision TEXT NOT NULL
+      );
+      CREATE TRIGGER IF NOT EXISTS retrieval_revision_ai AFTER INSERT ON retrieval_documents BEGIN
+        DELETE FROM retrieval_scope_revisions WHERE scope = new.scope;
+      END;
+      CREATE TRIGGER IF NOT EXISTS retrieval_revision_ad AFTER DELETE ON retrieval_documents BEGIN
+        DELETE FROM retrieval_scope_revisions WHERE scope = old.scope;
+      END;
+      CREATE TRIGGER IF NOT EXISTS retrieval_revision_au AFTER UPDATE ON retrieval_documents BEGIN
+        DELETE FROM retrieval_scope_revisions WHERE scope IN (old.scope, new.scope);
+      END;
+
       CREATE INDEX IF NOT EXISTS idx_retrieval_documents_scope_kind
         ON retrieval_documents(scope, kind);
 
@@ -250,8 +277,12 @@ export function tokenizeSearchText(text: string): string[] {
       tokens.push(`${left}${right}`);
     }
   }
-  for (const match of normalized.matchAll(/[\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)+/gu)) {
-    tokens.push(match[0]);
+  // Match entire letter/number runs before filtering compounds; requiring a
+  // separator in the regex retries every suffix of long unbroken prose.
+  if (normalized.includes("-") || normalized.includes("_")) {
+    for (const [compound] of normalized.matchAll(/[\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)*/gu)) {
+      if (compound.includes("-") || compound.includes("_")) tokens.push(compound);
+    }
   }
   return tokens;
 }

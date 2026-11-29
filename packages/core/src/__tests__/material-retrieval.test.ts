@@ -95,4 +95,16 @@ describe("material retrieval", () => {
     expect(results.map((result) => result.purpose)).toEqual(["script"]);
     expect(results[0]?.excerpt).toContain("分镜");
   });
+
+  it("refreshes a versioned projection after material content changes", async () => {
+    await writeFile(join(root, "evidence.md"), "失踪导师留下誓令碎片。", "utf8");
+    await ingestMaterial(root, { sourceKind: "file", filePath: "evidence.md", purpose: "research" });
+    const first = await retrieveMaterials(root, { query: "导师" });
+    expect(first).toHaveLength(1);
+    expect(await retrieveMaterials(root, { query: "导师" })).toEqual(first);
+    await writeFile(join(root, first[0]!.markdownPath), "商会负责运输账页。", "utf8");
+    expect(await retrieveMaterials(root, { query: "导师" })).toEqual([]);
+    expect(await retrieveMaterials(root, { query: "商会" })).toHaveLength(1);
+  });
+
 });

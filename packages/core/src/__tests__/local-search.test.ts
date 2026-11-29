@@ -100,4 +100,34 @@ describe("LocalSearchIndex", () => {
     expect(markdown.slice(segments[1]!.charStart, segments[1]!.charEnd)).toBe("司机拒绝签字。");
     expect(tokenizeSearchText("师债 mentor-debt")).toEqual(expect.arrayContaining(["师债", "mentor-debt"]));
   });
+
+  it("preserves compound tokens on long unbroken prose", () => {
+    const prose = "冷库账页签收单".repeat(2000);
+    expect(tokenizeSearchText(prose + " mentor-debt").at(-1)).toBe("mentor-debt");
+    const compounds = tokenizeSearchText("abc-def ghi_jkl abc--def ＡＢ－ＣＤ 汉字_编号");
+    expect(compounds).toEqual(expect.arrayContaining(["abc-def", "ghi_jkl", "ab-cd", "汉字_编号"]));
+    expect(compounds).not.toContain("abc--def");
+  });
+
+  it("skips unchanged scope builds and invalidates revisions when rows change", () => {
+    const index = new LocalSearchIndex(":memory:");
+    let builds = 0;
+    const document = { id: "a", scope: "story", kind: "hook", source: "a.md", title: "导师", body: "誓令碎片" };
+    const build = () => { builds++; return [document]; };
+    try {
+      index.refreshScope("story", "rev1", build);
+      index.refreshScope("story", "rev1", build);
+      expect(builds).toBe(1);
+      expect(index.search("导师", { scope: "story" })[0]?.id).toBe("a");
+      index.replaceScope("story", []);
+      index.refreshScope("story", "rev1", build);
+      expect(builds).toBe(2);
+      index.refreshScope("story", undefined, build);
+      index.refreshScope("story", "rev1", build);
+      expect(builds).toBe(4);
+    } finally {
+      index.close();
+    }
+  });
+
 });
