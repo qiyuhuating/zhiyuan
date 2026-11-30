@@ -1,14 +1,16 @@
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { expect, it } from 'vitest';
-import { Value } from '@sinclair/typebox/value';
-import { createProductionCapabilityRegistry } from '../harness/production-capabilities.js';
-import { createBuiltInWorkProfileRegistry } from '../harness/builtin-profiles.js';
-import { createCapabilityPiTools } from '../harness/pi-tools.js';
-import { CreativeHarnessRuntime, ActionConfirmationRequiredError } from '../harness/runtime.js';
-import { CreativeEpisodeStore } from '../harness/episode-store.js';
-import { PipelineRunner } from '../pipeline/runner.js';
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { expect, it, vi, describe } from "vitest";
+import { Value } from "@sinclair/typebox/value";
+import { createProductionCapabilityRegistry } from "../harness/production-capabilities.js";
+import { createBuiltInWorkProfileRegistry } from "../harness/builtin-profiles.js";
+import { createCapabilityPiTools } from "../harness/pi-tools.js";
+import { CreativeHarnessRuntime, ActionConfirmationRequiredError } from "../harness/runtime.js";
+import { CreativeEpisodeStore } from "../harness/episode-store.js";
+import { PipelineRunner } from "../pipeline/runner.js";
+import { Type } from "@sinclair/typebox";
+import { CapabilityRegistry, defineCapabilityAction } from "../harness/index.js";
 
 it('offers confirmations only when the same execution policy requires them', async () => {
   const root = await mkdtemp(join(tmpdir(), 'inkos-proposal-policy-'));
@@ -43,4 +45,34 @@ it('offers confirmations only when the same execution policy requires them', asy
     guardedRuntime.finishEpisode(guardedHandle,'completed');
 
   } finally {ledger?.close();await rm(root,{recursive:true,force:true});}
+});
+
+describe('plan-mode',()=>{
+it("enforces read-only plan mode even with explicit confirmation", async () => {
+  const registry = new CapabilityRegistry();
+  const write = vi.fn(async () => ({ status: "success" as const, summary: "written", artifacts: [], observations: [] }));
+  registry.register({
+    id: "workspace", title: "Workspace", description: "", actions: [
+      defineCapabilityAction({ id: "inspect", title: "Inspect", description: "", risk: "read", parameters: Type.Object({}), async execute() { return { status:"success", summary:"observed", artifacts:[], observations:[] }; } }),
+      defineCapabilityAction({ id: "write", title: "Write", description: "", risk: "recoverable-write", parameters: Type.Object({}), execute: write }),
+      defineCapabilityAction({ id: "delete", title: "Delete", description: "", risk: "destructive-write", parameters: Type.Object({}), execute: write }),
+    ],
+  });
+  const episodes = new CreativeEpisodeStore(":memory:");
+  try {
+    const runtime = new CreativeHarnessRuntime("/unused", registry, createBuiltInWorkProfileRegistry(), episodes);
+    const plan = runtime.startEpisode({ profileId: "workspace-default", mode: "plan" });
+    const invoke = (actionId: string) => runtime.executeAction({ handle: plan, capabilityId:"workspace", actionId, parameters:{}, source:"explicit", confirmed:true });
+    expect((await invoke("inspect")).summary).toBe("observed");
+    for (const action of ["write","delete"]) await expect(invoke(action)).rejects.toMatchObject({code:"PLAN_MODE_READ_ONLY"});
+    expect(write).not.toHaveBeenCalled();
+    expect(episodes.listEvents(plan.episode.id).filter(event => event.type === "action-confirmation-required")).toHaveLength(2);
+    expect(episodes.listEvents(plan.episode.id)[0]?.payload).toMatchObject({mode:"plan"});
+    runtime.finishEpisode(plan,"completed");
+    const chat = runtime.startEpisode({profileId:"workspace-default"});
+    await runtime.executeAction({handle:chat,capabilityId:"workspace",actionId:"write",parameters:{},source:"explicit",confirmed:true});
+    expect(write).toHaveBeenCalledTimes(1);
+    runtime.finishEpisode(chat,"completed");
+  } finally { episodes.close(); }
+});
 });

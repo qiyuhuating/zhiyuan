@@ -219,8 +219,7 @@ async function fixture(rejectRevision:boolean,planningMode?:"memo"|"discovery",r
 }
 describe("editorial production gate",()=>{
   it("drafts the whole range before reviewing it, then explicitly repairs and blind-compares",async()=>{await fixture(false)},30000);
-  it("preserves already drafted chapters when a later editorial candidate fails",async()=>{await fixture(true)},30000);
-  it("allows the novelist to discover the entire draft without any planner or inline editor",async()=>{await fixture(false,"discovery")},30000);
+  it("drafts in discovery mode without a planner or inline editor and preserves the draft when a later editorial candidate fails",async()=>{await fixture(true,"discovery")},30000);
   it("retains and resumes exact drafts after entity and hook settlement failures across runner instances",async()=>{await fixture(false,"discovery",true)},30000);
   it("passes a clean manuscript without generating a revision or a comparison",async()=>{
     let reviews=0;
