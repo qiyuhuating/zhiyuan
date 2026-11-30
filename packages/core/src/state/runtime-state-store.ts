@@ -10,7 +10,7 @@ import {
 } from "../models/runtime-state.js";
 import { renderChapterSummariesProjection, renderCurrentStateProjection, renderHooksProjection } from "./state-projections.js";
 import { applyRuntimeStateDelta, type RuntimeStateSnapshot } from "./state-reducer.js";
-import { validateRuntimeState } from "./state-validator.js";
+import { validateParsedRuntimeState, validateRuntimeState } from "./state-validator.js";
 import { arbitrateRuntimeStateDeltaHooks } from "../utils/hook-arbiter.js";
 import { commitAtomicFileSet } from "../utils/atomic-file-set.js";
 
@@ -59,7 +59,7 @@ export async function loadRuntimeStateSnapshot(bookDir: string): Promise<Runtime
     chapterSummaries,
   };
 
-  return validateLoadedSnapshot(snapshot, "persisted runtime state");
+  return validateLoadedSnapshot(snapshot, "persisted runtime state", true);
 }
 
 export async function loadRuntimeStateSnapshotAtChapter(params: {
@@ -85,6 +85,7 @@ export async function loadRuntimeStateSnapshotAtChapter(params: {
     return validateLoadedSnapshot(
       { manifest, currentState, hooks, chapterSummaries },
       `runtime snapshot at chapter ${params.chapterNumber}`,
+      true,
     );
   }
 
@@ -138,8 +139,9 @@ export function buildRuntimeStateArtifactsFromSnapshot(params: {
 function validateLoadedSnapshot(
   snapshot: RuntimeStateSnapshot,
   label: string,
+  alreadyParsed = false,
 ): RuntimeStateSnapshot {
-  const issues = validateRuntimeState(snapshot);
+  const issues = alreadyParsed ? validateParsedRuntimeState(snapshot) : validateRuntimeState(snapshot);
   if (issues.length > 0) {
     const summary = issues
       .map((issue) => `${issue.code}${issue.path ? `@${issue.path}` : ""}`)

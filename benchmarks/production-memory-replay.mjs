@@ -7,6 +7,7 @@ import { createInitialRuntimeState, saveRuntimeStateSnapshot, loadRuntimeStateSn
 import { applyRuntimeStateDelta } from "../packages/core/dist/state/state-reducer.js";
 import { StoryFactGraph } from "../packages/core/dist/state/story-identity.js";
 import { prepareMemorySelection } from "../packages/core/dist/utils/memory-retrieval.js";
+import { closeStorySearchWorker } from "../packages/core/dist/retrieval/story-search.js";
 import { HookDependencyIndex } from "../packages/core/dist/state/hook-graph.js";
 
 const root=await mkdtemp(join(tmpdir(),"zhiyuan-production-replay-"));
@@ -61,4 +62,4 @@ try {
   loop.disable();
   console.log(JSON.stringify({chapters:1000,mode:natural?'natural-gc-per-chapter-yield':'forced-gc-batch-yield',elapsedMs:performance.now()-started,settlement:stat(samples),retrieval:stat(retrieval),checkpoints,loopP99Ms:loop.percentile(99)/1e6,
     retainedFacts:snapshot.currentState.facts.length,entities:snapshot.currentState.entities.length,resolvedHooks:snapshot.hooks.hooks.length,summaryRows:snapshot.chapterSummaries.rows.length},null,2));
-}finally{loop.disable();await rm(root,{recursive:true,force:true});}
+}finally{loop.disable();await closeStorySearchWorker();await rm(root,{recursive:true,force:true});}

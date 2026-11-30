@@ -79,7 +79,7 @@ describe("original prose memory",()=>{
       const body=opening+"\n\n"+("船头的浪在他的眼前不断涌来。\n\n".repeat(220))+final;
       await writeFile(join(dir,"chapters","0001_scene.md"),"# Chapter 1\n\n"+body);
       const entries=[{source:"runtime/literary_memory#1-0",excerpt:JSON.stringify({note:"Celia notices a violet violin",quote:opening}),reason:"Literary recollection",protection:"compressible" as const}];
-      const result=await collectProseMemory({bookDir:dir,chapterNumber:2,query:"Continue the story",authorRequest:"Celia violet violin varnish",entries,budgetTokens:2000});
+      const result=await collectProseMemory({bookDir:dir,chapterNumber:2,query:"Continue the story",entries,budgetTokens:2000});
       const end=result.find(e=>e.source==="runtime/previous_chapter#1")?.excerpt??"";
       const earlier=result.find(e=>e.source==="runtime/prose_memory#1")?.excerpt??"";
       expect(end).toContain(final);

@@ -127,7 +127,23 @@ export async function collectProseMemory(input:{
     remaining-=estimateTextTokens(excerpt)+64;
     if(earlierBudget){
       const preceding=recent.slice(0,recent.lastIndexOf(excerpt)).trimEnd();
-      const original=recallPassage(preceding,input.query,[],Math.min(earlierBudget,remaining-64-noteReserve),authorQuery);
+      // Restore selected, still-verifiable psychological and causal evidence
+      // from the immediately preceding chapter, even when the author says
+      // only "continue". A quote already in the tail needs no second copy.
+      const anchors:string[]=[];
+      for(const entry of input.entries){
+        if(!entry.excerpt)continue;
+        const literary=entry.source.match(/^runtime\/literary_memory#(\d+)-\d+$/);
+        const value=literary&&Number(literary[1])===previous
+          ? LiteraryMemorySchema.safeParse(JSON.parse(entry.excerpt))
+          : undefined;
+        if(value?.success&&!excerpt.includes(value.data.quote)&&preceding.includes(value.data.quote))anchors.push(value.data.quote);
+        if(entry.source.startsWith("runtime/current_state#event-")){
+          const event=JSON.parse(entry.excerpt) as {sourceChapter:number;evidence:string};
+          if(event.sourceChapter===previous&&event.evidence&&!excerpt.includes(event.evidence)&&preceding.includes(event.evidence))anchors.push(event.evidence);
+        }
+      }
+      const original=recallPassage(preceding,input.query,[...new Set(anchors)],Math.min(earlierBudget,remaining-64-noteReserve),authorQuery);
       if(original){
         output.push({source:"runtime/prose_memory#"+previous,reason:"Another nonoverlapping passage from the preceding chapter; context for changes in perception, rhythm and relationships, not a style template.",excerpt:original,protection:"protected"});
         remaining-=estimateTextTokens(original)+64;

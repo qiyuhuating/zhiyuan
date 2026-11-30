@@ -648,7 +648,7 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
     set((state) => ({
       sessions: updateSession(state.sessions, sessionId, () => ({ stream: streamEs })),
     }));
-    attachSessionStreamListeners({ sessionId, streamTs, sourceRequestId, streamEs, set, get });
+    const flushStream=attachSessionStreamListeners({ sessionId, streamTs, sourceRequestId, streamEs, set, get });
 
     let failureExecutions: ReadonlyArray<ToolExecution> = [];
     try {
@@ -676,6 +676,7 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
         }),
       });
 
+      if(get().sessions[sessionId]?.stream===streamEs)flushStream();
       const finalContent = data.details?.draftRaw || data.response || "";
       const toolCall = data.details?.toolCall ?? undefined;
       const responseToolExecutions = data.details?.toolExecutions ?? [];

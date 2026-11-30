@@ -64,6 +64,7 @@ interface StreamProgressEventData {
 interface ProgressThrottle {
   enqueue(event: StreamProgressEventData): void;
   flush(): void;
+  cancel(): void;
 }
 
 function numberOrZero(value: unknown): number {
@@ -161,7 +162,7 @@ export function updateLatestRunningToolMessage(
 export function createStreamTextDeltaBatcher(
   flushDeltas: (deltas: StreamTextDelta[]) => void,
   delayMs = STREAM_TEXT_FLUSH_MS,
-): { enqueue: (delta: StreamTextDelta) => void; flush: () => void } {
+): { enqueue: (delta: StreamTextDelta) => void; flush: () => void; cancel:()=>void } {
   let pending: StreamTextDelta[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -190,13 +191,14 @@ export function createStreamTextDeltaBatcher(
       schedule();
     },
     flush,
+    cancel(){clearTimer();pending=[];},
   };
 }
 
 export function createLatestEventThrottle<T>(
   publishLatest: (event: T) => void,
   intervalMs = TOOL_PROGRESS_FLUSH_MS,
-): { enqueue: (event: T) => void; flush: () => void } {
+): { enqueue: (event: T) => void; flush: () => void; cancel:()=>void } {
   let latest: T | undefined;
   let hasLatest = false;
   let lastPublishedAt: number | null = null;
@@ -246,6 +248,7 @@ export function createLatestEventThrottle<T>(
       }
     },
     flush,
+    cancel(){clearTimer();latest=undefined;hasLatest=false;},
   };
 }
 
@@ -256,7 +259,7 @@ export function attachSessionStreamListeners({
   streamEs,
   set,
   get,
-}: AttachSessionStreamListenersInput): void {
+}: AttachSessionStreamListenersInput): ()=>void {
   const textDeltaBatcher = createStreamTextDeltaBatcher((deltas) => {
     set((state) => ({
       sessions: updateSession(state.sessions, sessionId, (runtime) => {
@@ -316,6 +319,11 @@ export function attachSessionStreamListeners({
   const flushProgressThrottles = () => {
     for (const throttle of progressThrottles.values()) throttle.flush();
   };
+  streamEs.onClose?.(()=>{
+    textDeltaBatcher.cancel();
+    for(const throttle of progressThrottles.values())throttle.cancel();
+    progressThrottles.clear();
+  });
 
   // Reconcile from the server after reconnect, or when a detached HTTP round
   // terminates. The transcript and request identity remain authoritative.
@@ -542,6 +550,7 @@ export function attachSessionStreamListeners({
       if (!sessionMatchesEvent(sessionId, data) || !data?.tool) return;
       flushTextDeltas();
       flushProgressThrottles();
+      progressThrottles.delete(data.id as string);
       set((state) => ({
         sessions: updateSession(state.sessions, sessionId, (runtime) => {
           // 按 execution id 全量定位：并行聊天时任务卡在更早的消息里
@@ -645,6 +654,7 @@ export function attachSessionStreamListeners({
       // ignore
     }
   });
+  return ()=>{flushTextDeltas();flushProgressThrottles();};
 }
 
 function compressionLabel(category: ContextCompressionCategory): string {

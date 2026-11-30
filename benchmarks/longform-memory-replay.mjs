@@ -11,6 +11,7 @@ const load = file => import(pathToFileURL(join(resolve(repo), "packages/core/dis
 const { createInitialRuntimeState, saveRuntimeStateSnapshot, loadRuntimeStateSnapshot } = await load("state/runtime-state-store.js");
 const { applyRuntimeStateDelta } = await load("state/state-reducer.js");
 const { composeGovernedChapter } = await load("agents/composer.js");
+const { closeStorySearchWorker } = await load("retrieval/story-search.js");
 const chapter = await readFile(fixture, "utf8");
 const root = await mkdtemp(join(tmpdir(), "inkos-longform-replay-"));
 const checkpoints = [];
@@ -54,5 +55,6 @@ try {
   console.log(JSON.stringify({ mode: "fixed selection + deterministic state replay", chapters: 60,
     roleCards: 32, elapsedMs: performance.now() - started, peakRssMiB: process.resourceUsage().maxRSS / 1024, checkpoints }, null, 2));
 } finally {
+  await closeStorySearchWorker();
   await rm(root, { recursive: true, force: true });
 }
