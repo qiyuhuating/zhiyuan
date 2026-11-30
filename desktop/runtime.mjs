@@ -53,9 +53,13 @@ async function prepareRuntime() {
   if (!/^[a-f0-9]{64}$/.test(digest)) throw Error("Invalid bundled runtime checksum.");
   const cache = join(data, "runtime");
   const target = join(cache, digest);
-  if (await exists(join(target, ".ready")) &&
-      await exists(join(target, "dist", "project-bootstrap.js")) &&
-      await exists(join(target, "node_modules", "@actalk", "inkos-studio", "dist", "api", "server.js"))) return target;
+  const studioApi = join(target, "node_modules", "@actalk", "inkos-studio", "dist", "api");
+  if ((await Promise.all([
+    exists(join(target, ".ready")),
+    exists(join(target, "dist", "project-bootstrap.js")),
+    exists(join(studioApi, "server.js")),
+    exists(join(studioApi, "desktop-server.js")),
+  ])).every(Boolean)) return target;
   await mkdir(cache, { recursive: true });
   const archive = join(resource, "runtime.tar.gz");
   if (await hash(archive) !== digest) throw Error("Bundled runtime checksum mismatch.");
@@ -101,15 +105,15 @@ try {
   abort.signal.throwIfAborted();
   const project = requestedProject ? resolve(requestedProject) : join(data, "workspace");
   const studio = join(app, "node_modules", "@actalk", "inkos-studio", "dist");
-  const [created, { startStudioServer }] = await Promise.all([
+  const [created, { startDesktopStudioServer }] = await Promise.all([
     import(pathToFileURL(join(app, "dist", "project-bootstrap.js")).href)
       .then(({ ensureProjectDirectoryInitialized }) => ensureProjectDirectoryInitialized(project, { language: "zh" })),
-    import(pathToFileURL(join(studio, "api", "server.js")).href),
+    import(pathToFileURL(join(studio, "api", "desktop-server.js")).href),
   ]);
   const token = randomBytes(32).toString("hex");
   abort.signal.throwIfAborted();
-  server = await startStudioServer(project, 0, {
-    hostname: "127.0.0.1", staticDir: studio,
+  server = await startDesktopStudioServer(project, 0, {
+    staticDir: studio,
     desktopSession: { token, initialHash: created ? "#/services" : "" },
   });
   abort.signal.throwIfAborted();

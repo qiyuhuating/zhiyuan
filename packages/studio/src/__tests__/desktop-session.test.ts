@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDesktopSessionFetch } from "../api/desktop-session.js";
+import { startDesktopStudioServer } from "../api/desktop-server.js";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 
 describe("desktop Studio session", () => {
   it("admits only the one-use loopback bootstrap and its subsequent cookie", async () => {
@@ -20,4 +24,35 @@ describe("desktop Studio session", () => {
     expect(await (await fetch(new Request(origin + "/api/v1/books", { headers: { cookie } }))).text()).toBe("studio");
     expect(downstream).toHaveBeenCalledTimes(1);
   });
+  it("serves authenticated assets before initializing the API, then recovers on demand", async () => {
+    const root=await mkdtemp(join(tmpdir(),"studio-desktop-start-"));
+    const staticDir=join(root,"dist");
+    const token="b".repeat(64);
+    await mkdir(join(staticDir,"assets"),{recursive:true});
+    await writeFile(join(staticDir,"index.html"),"<html><script src='/assets/main.js'></script></html>");
+    await writeFile(join(staticDir,"assets","main.js"),"export {};");
+    const server=await startDesktopStudioServer(root,0,{staticDir,desktopSession:{token,initialHash:""}});
+    try {
+      const address=server.address();
+      if(!address||typeof address==="string")throw Error("Missing listener");
+      const url="http://127.0.0.1:"+address.port;
+      const start=await fetch(url+"/__zhiyuan/start/"+token);
+      const cookie=start.headers.get("set-cookie")!.split(";")[0]!;
+      expect((await fetch(url+"/assets/main.js")).status).toBe(403);
+      expect((await fetch(url+"/assets/main.js",{headers:{cookie,origin:"https://example.org"}})).status).toBe(403);
+      expect(await (await fetch(url+"/assets/main.js",{headers:{cookie}})).text()).toBe("export {};");
+      // An absent project must not be misreported as initialized.
+      expect((await fetch(url+"/api/v1/project",{headers:{cookie}})).status).toBe(500);
+      await writeFile(join(root,"inkos.json"),JSON.stringify({name:"fixture",version:"0.1.0",language:"en",llm:{provider:"openai",service:"custom",configSource:"studio",baseUrl:"",model:"",apiFormat:"chat",stream:true}}));
+      const [project,books]=await Promise.all([fetch(url+"/api/v1/project",{headers:{cookie}}),fetch(url+"/api/v1/books",{headers:{cookie}})]);
+      expect(project.status).toBe(200);
+      expect((await project.json() as {name:string}).name).toBe("fixture");
+      expect(books.status).toBe(200);
+      expect((await books.json() as {books:unknown[]}).books).toEqual([]);
+    } finally {
+      if ("closeAllConnections" in server) server.closeAllConnections();
+      await new Promise<void>(resolve=>server.close(()=>resolve()));
+      await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+    }
+  },20_000);
 });

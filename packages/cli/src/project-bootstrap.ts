@@ -1,6 +1,5 @@
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { GLOBAL_ENV_PATH } from "./utils.js";
 
 export interface ProjectBootstrapOptions {
   readonly language?: "zh" | "en";
@@ -9,6 +8,7 @@ export interface ProjectBootstrapOptions {
 
 async function hasGlobalConfig(): Promise<boolean> {
   try {
+    const { GLOBAL_ENV_PATH } = await import("@actalk/inkos-core/utils/llm-env");
     const content = await readFile(GLOBAL_ENV_PATH, "utf-8");
     return content.includes("INKOS_LLM_API_KEY=") && !content.includes("your-api-key-here");
   } catch {
