@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { cjk } from "@streamdown/cjk";
 import { AlertCircle, Loader2, Pencil, Save, X } from "lucide-react";
-import { Streamdown } from "streamdown";
+import { LazyMarkdown } from "../ai-elements/lazy-markdown";
 import { fetchJson } from "../../hooks/use-api";
 import { tr } from "../../lib/app-language";
 import { useChatStore } from "../../store/chat";
@@ -13,7 +12,6 @@ interface ProjectArtifactPayload {
   readonly size: number;
 }
 
-const streamdownPlugins = { cjk };
 
 function encodeArtifactPath(path: string): string {
   return path.split("/").map(encodeURIComponent).join("/");
@@ -198,9 +196,9 @@ export function ProjectArtifactDrawer() {
               </pre>
             ) : (
               <article className="prose prose-neutral dark:prose-invert max-w-none text-[16px] leading-8 prose-headings:font-semibold prose-h1:text-[26px] prose-h2:text-[22px] prose-h3:text-[19px] prose-p:my-4 prose-li:my-1 prose-pre:whitespace-pre-wrap">
-                <Streamdown plugins={streamdownPlugins} mode="static">
+                <LazyMarkdown basic mode="static">
                   {previewContent}
-                </Streamdown>
+                </LazyMarkdown>
               </article>
             )
           ) : (
