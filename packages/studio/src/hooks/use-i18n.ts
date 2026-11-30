@@ -372,13 +372,17 @@ const strings = {
 export type StringKey = keyof typeof strings;
 export type TFunction = (key: StringKey) => string;
 
-export function useI18n() {
-  const { data } = useApi<{ language: string }>("/project");
-  const lang: Lang = data?.language === "en" ? "en" : "zh";
+export function i18nForLanguage(language: string | undefined) {
+  const lang: Lang = language === "en" ? "en" : "zh";
 
   function t(key: StringKey): string {
     return strings[key][lang];
   }
 
   return { t, lang };
+}
+
+export function useI18n() {
+  const { data } = useApi<{ language: string }>("/project");
+  return i18nForLanguage(data?.language);
 }

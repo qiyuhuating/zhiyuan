@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDesktopSessionFetch } from "../api/desktop-session.js";
 import { startDesktopStudioServer } from "../api/desktop-server.js";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, access } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -49,6 +49,29 @@ describe("desktop Studio session", () => {
       expect((await project.json() as {name:string}).name).toBe("fixture");
       expect(books.status).toBe(200);
       expect((await books.json() as {books:unknown[]}).books).toEqual([]);
+      for (const path of ["/works", "/sessions", "/interactive-films", "/services", "/daemon"]) {
+        expect((await fetch(url+"/api/v1"+path,{headers:{cookie}})).status).toBe(200);
+      }
+      const sessionId="1790000000000-fixture";
+      await mkdir(join(root,".inkos","sessions"),{recursive:true});
+      await writeFile(join(root,".inkos","sessions",sessionId+".jsonl"),JSON.stringify({version:1,sessionId,seq:1,timestamp:1790000000000,type:"session_created",bookId:null,sessionKind:"chat",profileId:"general",title:"fixture chat",createdAt:1790000000000,updatedAt:1790000000000})+"\n");
+      const detail=await fetch(url+"/api/v1/sessions/"+sessionId,{headers:{cookie}});
+      expect(detail.status).toBe(200);
+      expect((await detail.json() as {session:{title:string}}).session.title).toBe("fixture chat");
+      await expect(access(join(root,".inkos","harness.sqlite"))).rejects.toMatchObject({code:"ENOENT"});
+      const abort=new AbortController();
+      const events=await fetch(url+"/api/v1/events",{headers:{cookie},signal:abort.signal});
+      expect(events.status).toBe(200);
+      const reader=events.body!.getReader();
+      try {
+        expect(new TextDecoder().decode((await reader.read()).value)).toContain("event: ping");
+        await expect(access(join(root,".inkos","harness.sqlite"))).rejects.toMatchObject({code:"ENOENT"});
+        expect((await fetch(url+"/api/v1/episodes",{headers:{cookie}})).status).toBe(200);
+        await expect(access(join(root,".inkos","harness.sqlite"))).resolves.toBeUndefined();
+      } finally {
+        abort.abort();
+        await reader.cancel().catch(()=>{});
+      }
     } finally {
       if ("closeAllConnections" in server) server.closeAllConnections();
       await new Promise<void>(resolve=>server.close(()=>resolve()));

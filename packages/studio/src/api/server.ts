@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { streamSSE } from "hono/streaming";
+import { registerStartupReadRoutes, loadStudioBookListSummary } from "./startup-read-routes.js";
+import { broadcast, registerStudioEvents } from "./studio-event-bus.js";
+import { loadRawConfig, normalizeServiceConfig, normalizeServiceModelIds, normalizeServiceEntry, mergeServiceModelIds, isTextChatModelId, compareServiceListItems, type ServiceConfigEntry } from "./service-read.js";
+import { loadProjectConfigSnapshot } from "@actalk/inkos-core/utils/config-loader";
 import { serve, type ServerType } from "@hono/node-server";
 import { createDesktopSessionFetch } from "./desktop-session.js";
 import { registerStudioStaticRoutes } from "./static-routes.js";
@@ -303,19 +306,6 @@ function buildRunningTaskContextBlock(task: StudioTaskSnapshot, lang: StudioLang
   );
 }
 
-function compareServiceListItems(
-  left: { readonly service: string },
-  right: { readonly service: string },
-): number {
-  const priority = ["kkaiapi", "openrouter", "newapi", "siliconcloud"];
-  const leftPriority = priority.indexOf(left.service);
-  const rightPriority = priority.indexOf(right.service);
-  if (leftPriority !== -1 || rightPriority !== -1) {
-    return (leftPriority === -1 ? 999 : leftPriority) - (rightPriority === -1 ? 999 : rightPriority);
-  }
-  return 0;
-}
-
 async function buildTarArchive(sourceDir: string, packageRootName: string): Promise<Buffer> {
   const files = await listArchiveFiles(sourceDir);
   const chunks: Buffer[] = [];
@@ -391,17 +381,6 @@ function isHeaderSafeApiKey(value: string): boolean {
   return /^[\x21-\x7E]+$/.test(value);
 }
 
-const NON_TEXT_MODEL_ID_PARTS = [
-  "image",
-  "embedding",
-  "embed",
-  "rerank",
-  "tts",
-  "speech",
-  "audio",
-  "moderation",
-] as const;
-
 const SERVICE_MODELS_PROBE_TIMEOUT_MS = 4_000;
 const SERVICE_CHAT_PROBE_TIMEOUT_MS = 8_000;
 // Hard ceiling for the whole /doctor connectivity probe (models + chat fallback
@@ -409,12 +388,6 @@ const SERVICE_CHAT_PROBE_TIMEOUT_MS = 8_000;
 const DOCTOR_LLM_PROBE_BUDGET_MS = 9_000;
 const MAX_DISCOVERED_MODELS_TO_PING = 2;
 const MAX_GENERIC_FALLBACK_MODELS_TO_PING = 2;
-
-function isTextChatModelId(modelId: string): boolean {
-  const normalized = modelId.trim().toLowerCase();
-  if (!normalized) return false;
-  return !NON_TEXT_MODEL_ID_PARTS.some((part) => normalized.includes(part));
-}
 
 function filterTextChatModels<T extends { readonly id: string }>(models: ReadonlyArray<T>): T[] {
   return models.filter((model) => isTextChatModelId(model.id));
@@ -1569,33 +1542,12 @@ async function executeConfirmedProductionAction(args: {
   }
 }
 
-interface StudioBookListSummary {
-  readonly id: string;
-  readonly title: string;
-  readonly genre: string;
-  readonly status: string;
-  readonly chaptersWritten: number;
-  readonly [key: string]: unknown;
-}
-
 // --- Event bus for SSE ---
 
-type EventHandler = (event: string, data: unknown) => void;
-const subscribers = new Set<EventHandler>();
 const bookCreateStatus = new Map<string, { status: "creating" | "error"; error?: string }>();
 
 // 内存缓存：service -> 模型列表 + 更新时间戳；避免每次 sidebar 挂载时都打真实 LLM /models
 const modelListCache = new Map<string, { models: Array<{ id: string; name: string }>; at: number }>();
-
-interface ServiceConfigEntry {
-  service: string;
-  name?: string;
-  baseUrl?: string;
-  models?: string[];
-  temperature?: number;
-  apiFormat?: LLMApiFormat;
-  stream?: boolean;
-}
 
 type LLMConfigSource = "env" | "studio";
 
@@ -1628,12 +1580,6 @@ interface ServiceProbeResult {
   baseUrl?: string;
   modelsSource?: "api" | "fallback";
   error?: string;
-}
-
-function broadcast(event: string, data: unknown): void {
-  for (const handler of subscribers) {
-    handler(event, data);
-  }
 }
 
 function deriveBookIdFromTitle(title: string): string {
@@ -1688,15 +1634,6 @@ function resolveCreatedWorkIdFromToolExec(exec: CollectedToolExec): string | nul
     : null;
 }
 
-async function loadStudioBookListSummary(
-  state: StateManager,
-  bookId: string,
-): Promise<StudioBookListSummary> {
-  const book = await state.loadBookConfig(bookId);
-  const nextChapter = await state.getNextChapterNumber(bookId);
-  return { ...book, chaptersWritten: nextChapter - 1 };
-}
-
 async function loadWorkIfExists(root: string, workId: string): Promise<WorkManifest | null> {
   try {
     return await loadWorkManifest(root, workId);
@@ -1714,85 +1651,8 @@ function serviceConfigKey(entry: ServiceConfigEntry): string {
   return entry.service === "custom" ? `custom:${entry.name ?? "Custom"}` : entry.service;
 }
 
-function normalizeServiceModelIds(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const seen = new Set<string>();
-  const models: string[] = [];
-  for (const item of value) {
-    if (typeof item !== "string") continue;
-    const model = item.trim();
-    const key = model.toLowerCase();
-    if (!model || seen.has(key) || !isTextChatModelId(model)) continue;
-    seen.add(key);
-    models.push(model);
-  }
-  return models;
-}
-
-function mergeServiceModelIds(...groups: ReadonlyArray<readonly string[] | undefined>): string[] {
-  return normalizeServiceModelIds(groups.flatMap((group) => group ?? []));
-}
-
-function normalizeServiceEntry(serviceId: string, value: Record<string, unknown>): ServiceConfigEntry {
-  if (serviceId.startsWith("custom:")) {
-    return {
-      service: "custom",
-      name: decodeURIComponent(serviceId.slice("custom:".length)),
-      ...(typeof value.baseUrl === "string" && value.baseUrl.length > 0 ? { baseUrl: value.baseUrl } : {}),
-      ...(Array.isArray(value.models) ? { models: normalizeServiceModelIds(value.models) } : {}),
-      ...(typeof value.temperature === "number" ? { temperature: value.temperature } : {}),
-      ...(isLLMApiFormat(value.apiFormat) ? { apiFormat: value.apiFormat } : {}),
-      ...(typeof value.stream === "boolean" ? { stream: value.stream } : {}),
-    };
-  }
-
-  if (serviceId === "custom") {
-    return {
-      service: "custom",
-      ...(typeof value.name === "string" && value.name.length > 0 ? { name: value.name } : {}),
-      ...(typeof value.baseUrl === "string" && value.baseUrl.length > 0 ? { baseUrl: value.baseUrl } : {}),
-      ...(Array.isArray(value.models) ? { models: normalizeServiceModelIds(value.models) } : {}),
-      ...(typeof value.temperature === "number" ? { temperature: value.temperature } : {}),
-      ...(isLLMApiFormat(value.apiFormat) ? { apiFormat: value.apiFormat } : {}),
-      ...(typeof value.stream === "boolean" ? { stream: value.stream } : {}),
-    };
-  }
-
-  return {
-    service: serviceId,
-    ...(Array.isArray(value.models) ? { models: normalizeServiceModelIds(value.models) } : {}),
-    ...(typeof value.temperature === "number" ? { temperature: value.temperature } : {}),
-    ...(isLLMApiFormat(value.apiFormat) ? { apiFormat: value.apiFormat } : {}),
-    ...(typeof value.stream === "boolean" ? { stream: value.stream } : {}),
-  };
-}
-
 function normalizeConfigSource(value: unknown): LLMConfigSource {
   return value === "studio" ? "studio" : "env";
-}
-
-function normalizeServiceConfig(raw: unknown): ServiceConfigEntry[] {
-  if (Array.isArray(raw)) {
-    return raw
-      .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === "object")
-      .map((entry) => ({
-        service: typeof entry.service === "string" && entry.service.length > 0 ? entry.service : "custom",
-        ...(typeof entry.name === "string" && entry.name.length > 0 ? { name: entry.name } : {}),
-        ...(typeof entry.baseUrl === "string" && entry.baseUrl.length > 0 ? { baseUrl: entry.baseUrl } : {}),
-        ...(Array.isArray(entry.models) ? { models: normalizeServiceModelIds(entry.models) } : {}),
-        ...(typeof entry.temperature === "number" ? { temperature: entry.temperature } : {}),
-        ...(isLLMApiFormat(entry.apiFormat) ? { apiFormat: entry.apiFormat } : {}),
-        ...(typeof entry.stream === "boolean" ? { stream: entry.stream } : {}),
-      }));
-  }
-
-  if (raw && typeof raw === "object") {
-    return Object.entries(raw as Record<string, unknown>)
-      .filter(([, value]) => value && typeof value === "object")
-      .map(([serviceId, value]) => normalizeServiceEntry(serviceId, value as Record<string, unknown>));
-  }
-
-  return [];
 }
 
 function mergeServiceConfig(existing: ServiceConfigEntry[], updates: ServiceConfigEntry[]): ServiceConfigEntry[] {
@@ -1869,12 +1729,6 @@ function syncTopLevelLlmMirror(llm: Record<string, unknown>): void {
   if (selectedEntry.temperature !== undefined) llm.temperature = selectedEntry.temperature;
   if (selectedEntry.apiFormat !== undefined) llm.apiFormat = selectedEntry.apiFormat;
   if (selectedEntry.stream !== undefined) llm.stream = selectedEntry.stream;
-}
-
-async function loadRawConfig(root: string): Promise<Record<string, unknown>> {
-  const configPath = join(root, "inkos.json");
-  const raw = await readFile(configPath, "utf-8");
-  return JSON.parse(raw) as Record<string, unknown>;
 }
 
 async function saveRawConfig(root: string, config: Record<string, unknown>): Promise<void> {
@@ -2754,18 +2608,13 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     };
   }
 
-  // --- Books ---
-
-  app.get("/api/v1/works", async (c) => {
-    const profileId = c.req.query("profileId")?.trim() || undefined;
-    const works = await listWorkManifests(root, profileId);
-    return c.json({
-      works: works.map((work) => ({
-        ...work,
-        artifactCount: work.artifacts.length,
-      })),
-    });
+  registerStartupReadRoutes(app, root, async () => {
+    const snapshot = await loadProjectConfigSnapshot(root, { consumer: "studio", requireApiKey: false });
+    cachedConfig = snapshot.config;
+    return snapshot;
   });
+
+  // --- Books ---
 
   app.get("/api/v1/works/:id", async (c) => {
     const id = c.req.param("id");
@@ -2968,24 +2817,6 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     } finally {
       episodes.close();
     }
-  });
-
-  app.get("/api/v1/books", async (c) => {
-    const bookIds = await state.listBooks();
-    const entries = await Promise.all(bookIds.map(async (id) => {
-      try {
-        return { book: await loadStudioBookListSummary(state, id) };
-      } catch (error) {
-        // A canonical Work can exist before its book foundation is written.
-        // Keep it in /works without making every initialized book unavailable.
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return { incompleteWorkId: id };
-        throw error;
-      }
-    }));
-    return c.json({
-      books: entries.flatMap((entry) => entry.book ? [entry.book] : []),
-      incompleteWorkIds: entries.flatMap((entry) => entry.incompleteWorkId ? [entry.incompleteWorkId] : []),
-    });
   });
 
   app.get("/api/v1/books/:id", async (c) => {
@@ -3495,89 +3326,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   });
 
   // --- SSE ---
-
-  app.get("/api/v1/events", (c) => {
-    return streamSSE(c, async (stream) => {
-      const handler: EventHandler = (event, data) => {
-        stream.writeSSE({ event, data: JSON.stringify(data) });
-      };
-      subscribers.add(handler);
-      await stream.writeSSE({ event: "ping", data: "" });
-      const sessionId = c.req.query("sessionId");
-      if (sessionId) {
-        const task = await loadReconciledTaskSnapshot(sessionId);
-        if (task) await stream.writeSSE({ event: "task:snapshot", data: JSON.stringify(task) });
-      }
-
-      // Keep alive
-      const keepAlive = setInterval(() => {
-        stream.writeSSE({ event: "ping", data: "" });
-      }, 30000);
-
-      stream.onAbort(() => {
-        subscribers.delete(handler);
-        clearInterval(keepAlive);
-      });
-
-      // Block until aborted
-      await new Promise(() => {});
-    });
-  });
+  registerStudioEvents(app, loadReconciledTaskSnapshot);
 
   // --- Model discovery ---
-
-  app.get("/api/v1/services", async (c) => {
-    const secrets = await loadSecrets(root);
-    const endpoints = getAllEndpoints().filter((ep) => ep.id !== "custom");
-    let configuredServices: ReturnType<typeof normalizeServiceConfig> = [];
-    try {
-      const config = await loadRawConfig(root);
-      configuredServices = normalizeServiceConfig(
-        (config.llm as Record<string, unknown> | undefined)?.services,
-      );
-    } catch { /* no config file */ }
-    const configuredBankServices = new Set(
-      configuredServices
-        .filter((service) => service.service !== "custom")
-        .map((service) => service.service),
-    );
-
-    // Fast: only check connection status from secrets, no external API calls.
-    const services = endpoints.map((ep) => {
-      const apiKeyOptional = isApiKeyOptionalForEndpoint({
-        provider: resolveServiceProviderFamily(ep.id) ?? "openai",
-        baseUrl: resolveServicePreset(ep.id)?.baseUrl ?? ep.baseUrl,
-      });
-      return {
-        service: ep.id,
-        label: ep.label,
-        group: ep.group,
-        apiKeyOptional,
-        connected: Boolean(secrets.services[ep.id]?.apiKey)
-          || (apiKeyOptional && configuredBankServices.has(ep.id)),
-      };
-    }).sort(compareServiceListItems);
-
-    // Add custom services from inkos.json
-    for (const svc of configuredServices) {
-      if (svc.service === "custom") {
-        const secretKey = `custom:${svc.name}`;
-        const apiKeyOptional = isApiKeyOptionalForEndpoint({
-          provider: "openai",
-          baseUrl: svc.baseUrl,
-        });
-        services.push({
-          service: secretKey,
-          label: svc.name ?? "Custom",
-          group: undefined,
-          apiKeyOptional,
-          connected: Boolean(secrets.services[secretKey]?.apiKey) || apiKeyOptional,
-        });
-      }
-    }
-
-    return c.json({ services });
-  });
 
   app.get("/api/v1/services/config", async (c) => {
     const config = await loadRawConfig(root);
@@ -4044,34 +3795,6 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   // --- Project info ---
 
-  app.get("/api/v1/project", async (c) => {
-    let currentConfig: ProjectConfig;
-    let raw: Record<string, unknown>;
-    try {
-      currentConfig = await loadCurrentProjectConfig({ requireApiKey: false });
-      // Check if language was explicitly set in inkos.json (not just the schema default)
-      raw = JSON.parse(await readFile(join(root, "inkos.json"), "utf-8")) as Record<string, unknown>;
-    } catch (error) {
-      throw new ApiError(
-        500,
-        "PROJECT_CONFIG_INVALID",
-        `Failed to load inkos.json: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    const languageExplicit = "language" in raw && raw.language !== "";
-
-    return c.json({
-      name: currentConfig.name,
-      language: currentConfig.language,
-      languageExplicit,
-      model: currentConfig.llm.model,
-      provider: currentConfig.llm.provider,
-      baseUrl: currentConfig.llm.baseUrl,
-      stream: currentConfig.llm.stream,
-      temperature: currentConfig.llm.temperature,
-    });
-  });
-
   app.get("/api/v1/skills", async (c) => {
     const result = await loadStudioSkills(root);
     return c.json(result);
@@ -4527,12 +4250,6 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   });
 
   // -- Per-book session endpoints --
-
-  app.get("/api/v1/sessions", async (c) => {
-    const bookId = c.req.query("bookId");
-    const sessions = await listBookSessions(root, bookId === undefined ? null : bookId === "null" ? null : bookId);
-    return c.json({ sessions });
-  });
 
   app.get("/api/v1/sessions/:sessionId", async (c) => {
     const sessionId = c.req.param("sessionId");
@@ -6468,18 +6185,6 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     } catch { /* slow/unreachable upstream — leave llmConnected false */ }
 
     return c.json(checks);
-  });
-
-  app.get("/api/v1/interactive-films", async (c) => {
-    const films: Array<{ projectId: string; title: string }> = [];
-    for (const work of await listWorkManifests(root, "interactive-film")) {
-      try {
-        const graph = await loadStoryGraph(root, work.id);
-        if (graph) films.push({ projectId: work.id, title: graph.title || work.title });
-      } catch { /* skip dirs without valid story-graph */ }
-    }
-    films.sort((a, b) => a.title.localeCompare(b.title, "zh"));
-    return c.json({ films });
   });
 
   app.get("/api/v1/translations", async (c) => {

@@ -9,15 +9,18 @@ import { promisify } from "node:util";
 const resource = dirname(fileURLToPath(import.meta.url));
 const [data, requestedProject] = process.argv.slice(2);
 if (!data || !isAbsolute(data)) throw Error("Desktop data path is required.");
+const prepareOnly = requestedProject === "--prepare-runtime";
 const abort = new AbortController();
 let server;
-process.stdin.resume();
-process.stdin.once("end", () => {
-  abort.abort();
-  if (!server) return;
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 1500).unref();
-});
+if (!prepareOnly) {
+  process.stdin.resume();
+  process.stdin.once("end", () => {
+    abort.abort();
+    if (!server) return;
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1500).unref();
+  });
+}
 const hash = (file) => new Promise((resolve, reject) => {
   const h = createHash("sha256");
   const stream = createReadStream(file);
@@ -59,6 +62,7 @@ async function prepareRuntime() {
     exists(join(target, "dist", "project-bootstrap.js")),
     exists(join(studioApi, "server.js")),
     exists(join(studioApi, "desktop-server.js")),
+    exists(join(studioApi, "desktop-api.js")),
   ])).every(Boolean)) return target;
   await mkdir(cache, { recursive: true });
   const archive = join(resource, "runtime.tar.gz");
@@ -102,6 +106,10 @@ async function prepareRuntime() {
 
 try {
   const app = await prepareRuntime();
+  if (prepareOnly) {
+    process.stdout.write("ZHIYUAN_RUNTIME_PREPARED\n");
+    process.exit(0);
+  }
   abort.signal.throwIfAborted();
   const project = requestedProject ? resolve(requestedProject) : join(data, "workspace");
   const studio = join(app, "node_modules", "@actalk", "inkos-studio", "dist");
