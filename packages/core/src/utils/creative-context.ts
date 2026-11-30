@@ -18,9 +18,9 @@ export function renderCreativeContext(entries: readonly ContextSource[], languag
     const excerpt=entry.excerpt?.trim();
     if(!excerpt||entry.source==="runtime/chapter_memo")continue;
     if(entry.source.startsWith("runtime/current_state#epistemic-")){
-      const record=JSON.parse(excerpt) as {holder:{kind:"reader"|"character";entityId?:string};holderName?:string;proposition:string;stance:"knows"|"believes"|"suspects"|"unaware";sourceChapter:number;acquisition?:{mode:string;eventId:string;fromEntityId?:string}};
+      const record=JSON.parse(excerpt) as {holder:{kind:"reader"|"character";entityId?:string};holderName?:string;proposition:string;stance:"knows"|"believes"|"suspects"|"disbelieves"|"unaware";sourceChapter:number;acquisition?:{mode:string;eventId:string;fromEntityId?:string}};
       const holder=record.holder.kind==="reader"?(zh?"读者":"Reader"):(record.holderName??record.holder.entityId);
-      const stance=zh?({knows:"已知",believes:"相信",suspects:"怀疑",unaware:"明确尚不知情"})[record.stance]:record.stance;
+      const stance=zh?({knows:"已知",believes:"相信",suspects:"怀疑",disbelieves:"不相信",unaware:"明确尚不知情"})[record.stance]:record.stance;
       lines.add((zh?"认知记录（非客观事实）：":"Epistemic record (not a world fact): ")+holder+" / "+stance+" / "+record.proposition+(record.acquisition?(zh?"（获取方式：":" (acquired by: ")+record.acquisition.mode+")":""));
       continue;
     }

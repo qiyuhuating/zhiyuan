@@ -119,7 +119,7 @@ export function renderCurrentStateProjection(
       language==="en"?"## Documented knowledge and beliefs (not world facts)":"## 已记录认知（不等于客观事实）","",
       ...epistemicAt(state.epistemic,state.chapter).map(record=>{
         const holder=record.holder.kind==="reader"?(language==="en"?"Reader":"读者"):identityNames.get(record.holder.entityId)??record.holder.entityId;
-        const stance=language==="en"?record.stance:({knows:"已知",believes:"相信",suspects:"怀疑",unaware:"明确尚不知情"})[record.stance];
+        const stance=language==="en"?record.stance:({knows:"已知",believes:"相信",suspects:"怀疑",disbelieves:"不相信",unaware:"明确尚不知情"})[record.stance];
         return "- "+holder+" / "+stance+" / "+record.proposition+" ("+(language==="en"?"chapter ":"第")+record.sourceChapter+(language==="en"?"":"章")+")"+(record.acquisition?" ["+record.acquisition.mode+" / "+record.acquisition.eventId+(record.acquisition.fromEntityId?" / "+(identityNames.get(record.acquisition.fromEntityId)??record.acquisition.fromEntityId):"")+"]":"");
       }),"",
     ]:[]),

@@ -18,6 +18,7 @@ import { ContinuityAuditor } from "../agents/continuity.js";
 import { LiteraryAuditor, LiteraryBlindAuditor, createLiteraryBrief } from "../agents/literary-editor.js";
 import { runEditorialGate } from "./editorial-gate.js";
 import {blindReadManuscript,compareDisclosure,type DisclosureExpectation} from "../agents/blind-reader.js";
+import {simulateCharacter,type CharacterSimulationInput} from "../agents/character-simulation.js";
 import { DEFAULT_REVISE_MODE, type ReviseMode } from "../models/revision-mode.js";
 import type { ValidationResult } from "../agents/state-validator.js";
 import type { RadarSource } from "../agents/radar-source.js";
@@ -813,6 +814,14 @@ export class PipelineRunner {
     }
   }
 
+  /** Optional candidate generation; never settles state or edits the manuscript. */
+  async simulateCharacter(bookId:string,input:CharacterSimulationInput){
+    this.throwIfOperationAborted();
+    const book=await this.state.loadBookConfig(bookId);
+    const snapshot=await loadRuntimeStateSnapshot(this.state.bookDir(bookId));
+    return simulateCharacter(this.agentCtxFor("character-simulation",bookId),snapshot.currentState,input,book.language);
+  }
+
   /** Read-only interpretation, isolated from all author plans and private state. */
   async blindReadChapters(bookId:string,start:number|undefined,chapterCount:number,expectations:readonly DisclosureExpectation[]=[]){
     const startChapterNumber=start??(await this.state.getNextChapterNumber(bookId))-1;
@@ -1305,6 +1314,7 @@ export class PipelineRunner {
     try{
       result=await this._executeNextChapterLocked(bookId,wordCount,temperatureOverride,externalContext,planningMode);
     }catch(error){
+      if(error instanceof Error&&"code" in error&&error.code==="PENDING_DRAFT_CONFLICT")throw error;
       const pending=await readPendingDraft(bookDir,chapterNumber);
       if(!pending)throw error;
       const paths=pendingDraftPaths(chapterNumber);

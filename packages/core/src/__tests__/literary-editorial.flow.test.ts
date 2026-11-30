@@ -11,6 +11,7 @@ import {PipelineRunner} from "../pipeline/runner.js";
 import {createLLMClient} from "../llm/provider.js";
 import {syncWorkSourceArtifacts} from "../harness/source-sync.js";
 import {renderCreativeContext} from "../utils/creative-context.js";
+import {createCharacterSimulationTool} from "../harness/tools/longform-production.js";
 import {runEditorialGate} from "../pipeline/editorial-gate.js";
 import {requiredWorkSkillIds} from "../skills/activations.js";
 import type {Observation} from "../models/observation.js";
@@ -47,6 +48,7 @@ async function fixture(rejectRevision:boolean,planningMode?:"memo"|"discovery",r
           value={goal:"Mara leaves.",body:"PLAN_ONLY: departure with a cost; leave scene details to the author.",threadRefs:[],
             ...(conflict?{preexistingKnowledge:[{entityId:"mara",proposition:"The key was sold.",propositionId:"key-sale"}]}:{})};break;
         }
+        case "submit_character_candidate":value={action:"Wait beside the door.",motivation:"Mara suspects someone moved the key.",uncertainty:"She does not know who."};break;
         case "submit_blind_reading":{
           const data=JSON.parse(user);
           const first=calls.filter(c=>c.tool==="submit_blind_reading").length===1;
@@ -96,6 +98,10 @@ async function fixture(rejectRevision:boolean,planningMode?:"memo"|"discovery",r
       expect((await loadWorkManifest(root,id)).artifacts.some(a=>a.kind==="pending-draft"&&a.currentRevisionId)).toBe(true);
       expect(calls.filter(c=>c.tool==="submit_chapter_draft")).toHaveLength(1);
       expect(calls.filter(c=>c.tool==="submit_runtime_state_delta").length).toBeGreaterThan(1);
+      const beforeConflict=calls.length;
+      await expect(pipeline.writeChapters(id,1,{...opts,externalContext:"A different instruction."})).rejects.toMatchObject({code:"PENDING_DRAFT_CONFLICT"});
+      expect(calls).toHaveLength(beforeConflict);
+      expect(await readFile(draftPath,"utf8")).toBe(pending);
       rejectSettlement=false;rejectHook=true;
       const before=calls.length;
       const resumed=new PipelineRunner({projectRoot:root,client,model:"editor-fixture"});
@@ -154,6 +160,22 @@ async function fixture(rejectRevision:boolean,planningMode?:"memo"|"discovery",r
     const before=await Promise.all(files.map(f=>readFile(join(bookDir,"chapters",f),"utf8")));
     expect(before.every(text=>text.includes(old))).toBe(true);
     expect((await loadRuntimeStateSnapshot(bookDir)).manifest.lastAppliedChapter).toBe(2);
+    if(planningMode==="discovery"){
+      const snapshot=await loadRuntimeStateSnapshot(bookDir),manifest=await loadWorkManifest(root,id);
+      const start=calls.length;
+      const simulation=createCharacterSimulationTool(pipeline,id);
+      await expect(simulation.execute("unknown",{entityId:"absent",perceivedSituation:"A door."},undefined as never,undefined)).rejects.toMatchObject({code:"CHARACTER_SIMULATION_UNKNOWN"});
+      expect(calls).toHaveLength(start);
+      const result=await simulation.execute("local",{entityId:"mara",perceivedSituation:"A closed door.",privateContext:"She wants to leave without an argument."},undefined as never,undefined);
+      expect(result.details).toMatchObject({kind:"character_simulation",entityId:"mara",candidate:{action:"Wait beside the door."}});
+      expect(calls.slice(start).map(c=>c.tool)).toEqual(["submit_character_candidate"]);
+      const request=JSON.stringify(calls[start]!.messages);
+      expect(request).toContain("The key was moved.");
+      expect(request).toContain("A closed door.");
+      for(const secret of ["The key was sold.","Mara completed the transaction.","PLAN_ONLY","Concrete gestures, unsentimental prose.","Write two compelling chapters.","a companion in an empty house"])expect(request).not.toContain(secret);
+      expect(await loadRuntimeStateSnapshot(bookDir)).toEqual(snapshot);
+      expect(await loadWorkManifest(root,id)).toEqual(manifest);
+    }
     const beforeBlind=await state.loadChapterIndex(id);
     const blindStart=calls.length;
     const expectations=[{subject:"Transaction",intention:"SECRET_DISCLOSURE_INTENT: keep its exact purpose unresolved.",exposure:"withheld" as const},{subject:"Unknown person",intention:"Another secret beyond the supplied text.",exposure:"explicit" as const}];

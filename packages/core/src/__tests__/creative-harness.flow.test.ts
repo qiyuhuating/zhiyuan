@@ -192,7 +192,24 @@ describe("creative harness mini-flows", () => {
       source: "agent",
       confirmed: true,
     });
-    runtime.finishEpisode(handle, "completed");
+    // The terminal state and its audit receipt share one transaction.
+    const db = new DatabaseSync(join(root, ".inkos", "harness.sqlite"));
+    try {
+      db.exec("CREATE TRIGGER reject_terminal_event BEFORE INSERT ON creative_episode_events WHEN NEW.type = 'episode-completed' BEGIN SELECT RAISE(ABORT, 'fixture terminal failure'); END;");
+      expect(() => runtime.finishEpisode(handle, "completed")).toThrow(/fixture terminal failure/);
+      expect(episodes.requireEpisode(handle.episode.id).status).toBe("running");
+      expect(episodes.listEvents(handle.episode.id).some(e=>e.type==="episode-completed")).toBe(false);
+      db.exec("DROP TRIGGER reject_terminal_event");
+      db.exec("CREATE TRIGGER reject_start_event BEFORE INSERT ON creative_episode_events WHEN NEW.type = 'episode-started' BEGIN SELECT RAISE(ABORT, 'fixture start failure'); END;");
+      expect(()=>runtime.startEpisode({episodeId:"episode-atomic-start",profileId:"script"})).toThrow(/fixture start failure/);
+      expect(episodes.getEpisode("episode-atomic-start")).toBeUndefined();
+      db.exec("DROP TRIGGER reject_start_event");
+    } finally { db.close(); }
+    const terminal=runtime.finishEpisode(handle, "completed");
+    expect(()=>runtime.finishEpisode(handle,"completed")).toThrow(/already terminal/);
+    const receipts=episodes.listEvents(handle.episode.id).filter(e=>e.type==="episode-completed");
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]!.timestamp).toBe(terminal.completedAt);
     episodes.create({
       version: 2,
       id: "episode-interrupted",

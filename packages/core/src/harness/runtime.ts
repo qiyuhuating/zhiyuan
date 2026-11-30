@@ -71,7 +71,7 @@ export class CreativeHarnessRuntime {
     if (work && work.profileId !== profile.id) {
       throw new Error(`Work "${work.id}" uses profile "${work.profileId}", not "${profile.id}"`);
     }
-    const episode = this.episodes.create({
+    const episode = this.episodes.start({
       version: HARNESS_VERSION,
       id: input.episodeId ?? `episode-${randomUUID()}`,
       workId: work?.id ?? null,
@@ -79,14 +79,8 @@ export class CreativeHarnessRuntime {
       status: "running",
       startedAt: input.startedAt ?? new Date().toISOString(),
       completedAt: null,
-    });
-    this.episodes.append({
-      episodeId: episode.id,
-      workId: episode.workId,
-      type: "episode-started",
-      payload: { profileId: profile.id, mode: input.mode ?? "chat", ...(input.authorRequest ? {authorRequest:input.authorRequest} : {}),
-        baseline: (input.baselineWork === undefined ? work : input.baselineWork)?.artifacts.map(a=>({artifactId:a.id,revisionId:a.currentRevisionId})) ?? null },
-    }, episode.startedAt);
+    }, { profileId: profile.id, mode: input.mode ?? "chat", ...(input.authorRequest ? {authorRequest:input.authorRequest} : {}),
+      baseline: (input.baselineWork === undefined ? work : input.baselineWork)?.artifacts.map(a=>({artifactId:a.id,revisionId:a.currentRevisionId})) ?? null });
     return { episode, profile, work, mode: input.mode ?? "chat", authorRequest: input.authorRequest, baselineWork: input.baselineWork === undefined ? work : input.baselineWork };
   }
 
@@ -222,14 +216,7 @@ export class CreativeHarnessRuntime {
     status: "completed" | "failed" | "cancelled",
     completedAt?: string,
   ): CreativeEpisode {
-    const episode = this.episodes.requireEpisode(handle.episode.id);
-    this.episodes.append({
-      episodeId: episode.id,
-      workId: episode.workId,
-      type: `episode-${status}`,
-      payload: {},
-    }, completedAt);
-    return this.episodes.finish(episode.id, status, completedAt);
+    return this.episodes.finishWithEvent(handle.episode.id,status,completedAt);
   }
 }
 

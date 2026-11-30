@@ -129,7 +129,7 @@ export const EpistemicInputSchema=z.object({
     eventId:EntityIdSchema,
     fromEntityId:EntityIdSchema.optional(),
   }).strict().optional(),
-  stance:z.enum(["knows","believes","suspects","unaware"]),
+  stance:z.enum(["knows","believes","suspects","disbelieves","unaware"]),
   evidence:z.string().min(1),
 }).strict();
 export type EpistemicInput=z.infer<typeof EpistemicInputSchema>;

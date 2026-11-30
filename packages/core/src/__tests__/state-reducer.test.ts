@@ -181,10 +181,25 @@ describe("epistemic ledger",()=>{
     expect(epistemicAt(records,4).filter(r=>r.holder.kind==="character")).toHaveLength(1);
     expect(localKnowledge(records,holder,3)).toEqual([]);
     expect(localKnowledge(records,holder,4)).toEqual([{proposition:paraphrase.proposition,stance:"knows"}]);
+    const corrected=applyRuntimeStateDelta({snapshot:baseline,delta:delta(2,[{...third,stance:"believes",propositionId:id}])});
+    const revised=applyRuntimeStateDelta({snapshot:corrected,delta:delta(3,[{...third,stance:"disbelieves",propositionId:id,evidence:"Alice discovered the key was still there."}])});
+    expect(localKnowledge(revised.currentState.epistemic!,holder,2)).toEqual([{proposition:first.proposition,stance:"believes"}]);
+    expect(localKnowledge(revised.currentState.epistemic!,holder,3)).toEqual([{proposition:first.proposition,stance:"disbelieves"}]);
+    expect(revised.currentState.facts).toEqual([]);
+    expect(checkPreexistingKnowledge(revised.currentState.epistemic!,3,[{entityId:"alice",proposition:first.proposition,propositionId:id}])).toEqual([]);
     expect(()=>assertPreexistingKnowledge(records,3,[{...paraphrase,propositionId:"invented"}])).toThrow(/documented wordings/);
     const ambiguous=[...records,{...other,proposition:first.proposition,propositionId:"different-key",sourceChapter:2}];
     expect(checkPreexistingKnowledge(ambiguous,3,[{entityId:"alice",proposition:first.proposition}])).toEqual([]);
+    const ambiguousUntagged=[...ambiguous,{...first,sourceChapter:3}];
+    expect(checkPreexistingKnowledge(ambiguousUntagged,3,[{entityId:"alice",proposition:first.proposition}])).toEqual([]);
     expect(checkPreexistingKnowledge(ambiguous,3,[{entityId:"alice",proposition:first.proposition,propositionId:id}])).toHaveLength(1);
+    // A later ID registration must not reinterpret previously unidentified evidence.
+    const historical=[{...first,sourceChapter:1},{...disclosed,propositionId:id,sourceChapter:2}];
+    expect(checkPreexistingKnowledge(historical,2,[{entityId:"alice",proposition:first.proposition,propositionId:id}])).toEqual([]);
+    expect(epistemicAt(historical,1)).toEqual([historical[0]]);
+    // Once unambiguously bound, a later collision must not detach that record.
+    const bound=[{...disclosed,propositionId:id,sourceChapter:1},{...first,sourceChapter:2},{...other,proposition:first.proposition,propositionId:"other-key",sourceChapter:3}];
+    expect(checkPreexistingKnowledge(bound,3,[{entityId:"alice",proposition:first.proposition,propositionId:id}])).toHaveLength(1);
   });
   it("preserves acquisition provenance through atomic state application and rejects missing or future sources",()=>{
     const acquired={...third,propositionId:"missing-key",acquisition:{mode:"told" as const,eventId:"conversation",fromEntityId:"bob"}};

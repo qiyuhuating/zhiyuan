@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
   HARNESS_VERSION,
   CreativeEpisodeEventSchema,
@@ -20,6 +20,7 @@ function isLiveProcess(pid: number): boolean {
 
 export class CreativeEpisodeStore {
   private readonly db: DatabaseSync;
+  private readonly insertEvent: StatementSync;
 
   constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
@@ -35,6 +36,15 @@ export class CreativeEpisodeStore {
       this.db.exec("CREATE INDEX IF NOT EXISTS creative_episode_event_work ON creative_episode_events(work_id, episode_id)");
       this.db.exec("COMMIT");
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    this.insertEvent = this.db.prepare(`
+      INSERT INTO creative_episode_events (
+        episode_id, seq, timestamp, type, work_id, capability_id, action_id, payload_json
+      )
+      SELECT episode_id, (SELECT COALESCE(MAX(seq), -1) + 1 FROM creative_episode_events WHERE episode_id = creative_episodes.episode_id),
+             ?, ?, ?, ?, ?, ?
+      FROM creative_episodes WHERE episode_id = ?
+      RETURNING seq
+    `);
   }
 
   create(input: CreativeEpisode): CreativeEpisode {
@@ -55,48 +65,40 @@ export class CreativeEpisodeStore {
     return episode;
   }
 
+  /** Publish the episode and its opening receipt in one durable transaction. */
+  start(input:CreativeEpisode,payload:CreativeEpisodeEvent["payload"]):CreativeEpisode{
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      const episode=this.create(input);
+      this.append({episodeId:episode.id,workId:episode.workId,type:"episode-started",payload},episode.startedAt);
+      this.db.exec("COMMIT");
+      return episode;
+    }catch(error){this.db.exec("ROLLBACK");throw error;}
+  }
+
   append(
     input: Omit<CreativeEpisodeEvent, "version" | "seq" | "timestamp">,
     timestamp = new Date().toISOString(),
   ): CreativeEpisodeEvent {
-    const episodeId = HarnessIdSchema.parse(input.episodeId);
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const episode = this.db.prepare(
-        "SELECT episode_id FROM creative_episodes WHERE episode_id = ?",
-      ).get(episodeId);
-      if (!episode) throw new Error(`Unknown creative episode: ${episodeId}`);
-      const row = this.db.prepare(
-        "SELECT COALESCE(MAX(seq), -1) + 1 AS seq FROM creative_episode_events WHERE episode_id = ?",
-      ).get(episodeId) as unknown as { readonly seq: number };
-      const event = CreativeEpisodeEventSchema.parse({
-        version: HARNESS_VERSION,
-        ...input,
-        episodeId,
-        seq: row.seq,
-        timestamp,
-      });
-      this.db.prepare(`
-        INSERT INTO creative_episode_events (
-          episode_id, seq, timestamp, type, work_id,
-          capability_id, action_id, payload_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        event.episodeId,
-        event.seq,
-        event.timestamp,
-        event.type,
-        event.workId,
-        event.capabilityId ?? null,
-        event.actionId ?? null,
-        JSON.stringify(event.payload),
-      );
-      this.db.exec("COMMIT");
-      return event;
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    // One SQLite statement owns both sequence allocation and insertion. The
+    // write lock spans the subquery and insert, including across connections.
+    const event = CreativeEpisodeEventSchema.parse({
+      version: HARNESS_VERSION,
+      ...input,
+      seq: 0,
+      timestamp,
+    });
+    const row = this.insertEvent.get(
+      event.timestamp,
+      event.type,
+      event.workId,
+      event.capabilityId ?? null,
+      event.actionId ?? null,
+      JSON.stringify(event.payload),
+      event.episodeId,
+    ) as {seq:number}|undefined;
+    if(!row)throw new Error(`Unknown creative episode: ${event.episodeId}`);
+    return {...event,seq:row.seq};
   }
 
   finish(
@@ -115,6 +117,17 @@ export class CreativeEpisodeStore {
       throw new Error(`Creative episode is missing or already terminal: ${id}`);
     }
     return this.requireEpisode(id);
+  }
+
+  /** A terminal receipt must not outlive an uncommitted status transition. */
+  finishWithEvent(episodeId:string,status:Exclude<EpisodeStatus,"running">,completedAt=new Date().toISOString()):CreativeEpisode{
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      const episode=this.finish(episodeId,status,completedAt);
+      this.append({episodeId:episode.id,workId:episode.workId,type:`episode-${status}`,payload:{}},completedAt);
+      this.db.exec("COMMIT");
+      return episode;
+    }catch(error){this.db.exec("ROLLBACK");throw error;}
   }
 
   getEpisode(episodeId: string): CreativeEpisode | undefined {

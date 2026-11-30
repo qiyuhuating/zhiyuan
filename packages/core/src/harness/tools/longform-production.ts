@@ -253,6 +253,25 @@ export function createWriteChaptersTool(
   };
 }
 
+const CharacterSimulationParams=Type.Object({
+  entityId:Type.String({minLength:1,description:"Established character's exact entity ID."}),
+  perceivedSituation:Type.String({minLength:1,description:"Only the immediate environment and events this character can perceive; exclude future plot and secrets."}),
+  privateContext:Type.Optional(Type.String({description:"Only this character's own motives, feelings, relationships and constraints, when established."})),
+},{additionalProperties:false});
+
+export function createCharacterSimulationTool(pipeline:PipelineRunner,activeBookId:string,options:LongformToolOptions={}):AgentTool<typeof CharacterSimulationParams>{
+  return {
+    name:"simulate_character",
+    label:"Explore character response",
+    description:"Optional read-only candidate for difficult character decisions or conflicts. Supply only that character's perspective; never supply the full outline, other characters' private knowledge or future outcomes. Does not change the story, and is unnecessary for ordinary drafting.",
+    parameters:CharacterSimulationParams,
+    async execute(_toolCallId,params,signal){
+      const result=await runPipeline(pipeline,signal,options,()=>pipeline.simulateCharacter(activeBookId,params));
+      return textResult("Provisional character response: "+JSON.stringify(result),{kind:"character_simulation",workId:activeBookId,...result});
+    },
+  };
+}
+
 export function createReviewChapterTool(
   pipeline: PipelineRunner,
   activeBookId: string,

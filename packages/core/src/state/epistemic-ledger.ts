@@ -2,18 +2,29 @@ import type {EpistemicInput,EpistemicRecord,StoryEntity,CausalEvent} from "../mo
 type Holder=EpistemicInput["holder"];
 const holderKey=(holder:Holder)=>holder.kind==="reader"?"reader":"character:"+holder.entityId;
 type Proposition=Pick<EpistemicInput,"proposition"|"propositionId">;
-function propositionKeys(records:readonly EpistemicRecord[],chapter:number){
-  const ids=new Map<string,Set<string>>();
+function propositionKeys(records:readonly EpistemicRecord[],chapter:number,validateAliases=false){
+  const ids=new Map<string,{id:string;first:number;ambiguousFrom:number}>();
+  const aliases=new Map<string,Set<string>>();
   for(const record of records){
-    if(record.sourceChapter>chapter||!record.propositionId)continue;
-    const known=ids.get(record.proposition)??new Set<string>();
-    known.add(record.propositionId);ids.set(record.proposition,known);
+    const id=record.propositionId,at=record.sourceChapter;
+    if(at>chapter||!id)continue;
+    if(validateAliases){
+      const words=aliases.get(id)??new Set<string>();
+      words.add(record.proposition);aliases.set(id,words);
+    }
+    const known=ids.get(record.proposition);
+    if(!known)ids.set(record.proposition,{id,first:at,ambiguousFrom:Infinity});
+    else if(known.id===id)known.first=Math.min(known.first,at);
+    else if(at<known.first){known.ambiguousFrom=Math.min(known.ambiguousFrom,known.first);known.id=id;known.first=at;}
+    else known.ambiguousFrom=Math.min(known.ambiguousFrom,at);
   }
-  return (record:Proposition)=>{
+  // Untagged evidence binds only to an identity known at its chapter boundary.
+  const keyFor=(record:Proposition,at=chapter)=>{
     if(record.propositionId)return "id:"+record.propositionId;
-    const matches=ids.get(record.proposition);
-    return matches?.size===1?"id:"+[...matches][0]:"text:"+record.proposition;
+    const known=ids.get(record.proposition);
+    return known&&known.first<=at&&at<known.ambiguousFrom?"id:"+known.id:"text:"+record.proposition;
   };
+  return {keyFor,aliases,isAmbiguous:(record:Proposition)=>!record.propositionId&&(ids.get(record.proposition)?.ambiguousFrom??Infinity)<=chapter};
 }
 const recordKey=(holder:Holder,key:string)=>JSON.stringify([holderKey(holder),key]);
 type Issue={code:string;message:string;path:string};
@@ -55,47 +66,67 @@ export function verifyEpistemicEvidence(records:readonly EpistemicInput[],entiti
 
 /** Latest documented attitude at chapter boundary. Missing means unrecorded,
  * never a proof that the holder is unaware. In-chapter changes preserve order. */
-export function epistemicAt(records:readonly EpistemicRecord[],chapter:number):EpistemicRecord[]{
-  const latest=new Map<string,EpistemicRecord>(),keyFor=propositionKeys(records,chapter);
+function latestRecords(records:readonly EpistemicRecord[],chapter:number,keyFor:ReturnType<typeof propositionKeys>["keyFor"],onlyHolder?:string){
+  const latest=new Map<string,EpistemicRecord>();
   for(const record of records){
     if(record.sourceChapter>chapter)continue;
-    const key=recordKey(record.holder,keyFor(record)),prior=latest.get(key);
+    if(onlyHolder!==undefined&&holderKey(record.holder)!==onlyHolder)continue;
+    const key=recordKey(record.holder,keyFor(record,record.sourceChapter)),prior=latest.get(key);
     if(!prior||prior.sourceChapter<=record.sourceChapter)latest.set(key,record);
   }
-  return [...latest.values()];
+  return latest;
+}
+
+export function epistemicAt(records:readonly EpistemicRecord[],chapter:number):EpistemicRecord[]{
+  return [...latestRecords(records,chapter,propositionKeys(records,chapter).keyFor).values()];
 }
 
 /** Safe for a role-only prompt: no other holders, unaware propositions, raw
  * evidence (which may contain private narration), or global world facts. */
 export function localKnowledge(records:readonly EpistemicRecord[],holder:Holder,chapter:number){
-  return epistemicAt(records,chapter).filter(r=>holderKey(r.holder)===holderKey(holder)&&r.stance!=="unaware")
-    .map(({proposition,stance})=>({proposition,stance}));
+  const latest=latestRecords(records,chapter,propositionKeys(records,chapter).keyFor,holderKey(holder));
+  return [...latest.values()].filter(r=>r.stance!=="unaware").map(({proposition,stance})=>({proposition,stance}));
 }
 
 // Preflight checks only declared assumptions against explicit boundary evidence.
 // Unknown or suspected information is not an established contradiction.
 export function checkPreexistingKnowledge(records:readonly EpistemicRecord[],chapter:number,
   requirements:readonly ({entityId:string}&Proposition)[]){
-  const keyFor=propositionKeys(records,chapter);
-  const latest=new Map(epistemicAt(records,chapter).map(record=>[recordKey(record.holder,keyFor(record)),record]));
+  return knowledgeConflicts(records,chapter,requirements,propositionKeys(records,chapter));
+}
+function knowledgeConflicts(records:readonly EpistemicRecord[],chapter:number,requirements:readonly ({entityId:string}&Proposition)[],{keyFor,isAmbiguous}:ReturnType<typeof propositionKeys>){
+  const targets=new Map<string,Map<string,EpistemicRecord|undefined>>();
+  for(const requirement of requirements){
+    if(isAmbiguous(requirement))continue;
+    let byProposition=targets.get(requirement.entityId);
+    if(!byProposition){byProposition=new Map();targets.set(requirement.entityId,byProposition);}
+    byProposition.set(keyFor(requirement),undefined);
+  }
+  if(!targets.size)return [];
+  for(const record of records){
+    if(record.sourceChapter>chapter||record.holder.kind!=="character")continue;
+    const byProposition=targets.get(record.holder.entityId);
+    if(!byProposition)continue;
+    const key=keyFor(record,record.sourceChapter);
+    if(!byProposition.has(key))continue;
+    const prior=byProposition.get(key);
+    if(!prior||prior.sourceChapter<=record.sourceChapter)byProposition.set(key,record);
+  }
   return requirements.flatMap(requirement=>{
-    const record=latest.get(recordKey({kind:"character",entityId:requirement.entityId},keyFor(requirement)));
+    if(isAmbiguous(requirement))return [];
+    const record=targets.get(requirement.entityId)?.get(keyFor(requirement));
     return record?.stance==="unaware"?[{...requirement,sourceChapter:record.sourceChapter,evidence:record.evidence}]:[];
   });
 }
 export function assertPreexistingKnowledge(records:readonly EpistemicRecord[],chapter:number,
   requirements:readonly ({entityId:string}&Proposition)[]=[]):void{
-  const aliases=new Map<string,Set<string>>();
-  for(const record of records){
-    if(record.sourceChapter>chapter||!record.propositionId)continue;
-    const words=aliases.get(record.propositionId)??new Set<string>();
-    words.add(record.proposition);aliases.set(record.propositionId,words);
-  }
+  if(!requirements.length)return;
+  const index=propositionKeys(records,chapter,requirements.some(r=>r.propositionId!==undefined)),{aliases}=index;
   for(const requirement of requirements){
     if(requirement.propositionId&&!aliases.get(requirement.propositionId)?.has(requirement.proposition)){
       throw Object.assign(Error("Pre-chapter knowledge must reference an existing proposition ID and one of its documented wordings. Use the ledger wording, or omit an unregistered assumption."),{code:"EPISTEMIC_PREFLIGHT_REFERENCE_INVALID",requirement});
     }
   }
-  const conflicts=checkPreexistingKnowledge(records,chapter,requirements);
+  const conflicts=knowledgeConflicts(records,chapter,requirements,index);
   if(conflicts.length)throw Object.assign(Error("Declared pre-chapter knowledge conflicts with explicit ignorance. Revise the provisional assumption or let the character learn or infer it during the chapter. "+JSON.stringify(conflicts)),{code:"EPISTEMIC_PREFLIGHT_CONFLICT",conflicts});
 }

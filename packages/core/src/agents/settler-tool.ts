@@ -79,9 +79,9 @@ export const SettlementToolSchema = Type.Object({
       eventId:Type.String({description:"Exact registered event ID supporting the acquisition, including an event submitted with this delta."}),
       fromEntityId:Type.Optional(Type.String({description:"Exact source character ID when explicitly established. A speaker may lie or be mistaken."})),
     },{description:"Optional evidenced origin of recognition. Omit when no registered event supports it."})),
-    stance:Type.Union([Type.Literal("knows"),Type.Literal("believes"),Type.Literal("suspects"),Type.Literal("unaware")]),
+    stance:Type.Union([Type.Literal("knows"),Type.Literal("believes"),Type.Literal("suspects"),Type.Literal("disbelieves"),Type.Literal("unaware")]),
     evidence:Type.String({minLength:1,description:"Exact contiguous passage establishing this holder's attitude or an explicit information boundary."}),
-  }),{description:"Optional significant recognition or belief changes in narrative order. Record a reader disclosure separately from character knowledge. Belief is not objective truth. Never infer unawareness merely from an absent record. Omit unsupported or incidental entries."})),
+  }),{description:"Optional significant recognition or belief changes in narrative order. Record a reader disclosure separately from character knowledge. Belief is not objective truth. Use disbelieves only for evidence that the holder considers this same proposition false; do not create a second unrelated ID for a correction. Never infer unawareness merely from an absent record. Omit unsupported or incidental entries."})),
   factOps: Type.Object({
     upsert: Type.Array(StateFactToolSchema, { description: "Facts made current by this chapter." }),
     expire: Type.Array(StateFactSelectorToolSchema, { description: "Previously active facts explicitly ended or superseded by this chapter." }),
