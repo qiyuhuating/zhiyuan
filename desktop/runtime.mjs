@@ -37,6 +37,17 @@ async function exists(path) {
   catch (error) { if (error.code === "ENOENT") return false; throw error; }
 }
 
+// Drain each bounded batch before rollback so no outstanding filesystem work
+// can recreate entries after the staging directory is removed.
+async function eachBatch(entries, operation) {
+  for (let offset = 0; offset < entries.length; offset += 16) {
+    abort.signal.throwIfAborted();
+    const outcomes = await Promise.allSettled(entries.slice(offset, offset + 16).map(operation));
+    const failed = outcomes.find(outcome => outcome.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+}
+
 async function prepareRuntime() {
   const digest = (await readFile(join(resource, "runtime.sha256"), "utf8")).trim();
   if (!/^[a-f0-9]{64}$/.test(digest)) throw Error("Invalid bundled runtime checksum.");
@@ -56,7 +67,7 @@ async function prepareRuntime() {
     await promisify(execFile)(tar, ["-xzf", archive, "-C", stage], { windowsHide: true, signal: abort.signal });
     const links = JSON.parse(await readFile(join(stage, "desktop-junctions.json"), "utf8"));
     if (!Array.isArray(links)) throw Error("Invalid runtime junction manifest.");
-    for (const entry of links) {
+    await eachBatch(links, async entry => {
       abort.signal.throwIfAborted();
       if (!Array.isArray(entry) || entry.length !== 2) throw Error("Invalid runtime junction entry.");
       const [name, targetName] = entry;
@@ -66,14 +77,14 @@ async function prepareRuntime() {
       // Absolute Windows junctions must be created at their final location;
       // leave them until after the atomic directory move.
       if (await exists(path)) throw Error("Unexpected runtime junction path.");
-    }
+    });
     if (await exists(target)) await rm(target, { recursive: true, force: true });
     await rename(stage, target);
     try {
-      for (const [name, targetName] of links) {
+      await eachBatch(links, async ([name, targetName]) => {
         abort.signal.throwIfAborted();
         await symlink(targetName === "." ? target : child(target, targetName), child(target, name), "junction");
-      }
+      });
       await writeFile(join(target, ".ready"), digest, { flag: "wx" });
     } catch (error) {
       await rm(target, { recursive: true, force: true });
@@ -89,10 +100,12 @@ try {
   const app = await prepareRuntime();
   abort.signal.throwIfAborted();
   const project = requestedProject ? resolve(requestedProject) : join(data, "workspace");
-  const { ensureProjectDirectoryInitialized } = await import(pathToFileURL(join(app, "dist", "project-bootstrap.js")).href);
-  const created = await ensureProjectDirectoryInitialized(project, { language: "zh" });
   const studio = join(app, "node_modules", "@actalk", "inkos-studio", "dist");
-  const { startStudioServer } = await import(pathToFileURL(join(studio, "api", "server.js")).href);
+  const [created, { startStudioServer }] = await Promise.all([
+    import(pathToFileURL(join(app, "dist", "project-bootstrap.js")).href)
+      .then(({ ensureProjectDirectoryInitialized }) => ensureProjectDirectoryInitialized(project, { language: "zh" })),
+    import(pathToFileURL(join(studio, "api", "server.js")).href),
+  ]);
   const token = randomBytes(32).toString("hex");
   abort.signal.throwIfAborted();
   server = await startStudioServer(project, 0, {
