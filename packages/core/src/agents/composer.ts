@@ -1,4 +1,7 @@
-import { readPreviousEndingExcerpt } from "../utils/planning-materials.js";
+import {epistemicAt} from "../state/epistemic-ledger.js";
+import { collectProseMemory,proseTail } from "../utils/prose-memory.js";
+import {readPreviousEndingExcerpt,actualAuthorDirection} from "../utils/planning-materials.js";
+import { isLiteraryMemory } from "../utils/literary-memory.js";
 import { mkdir, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { BaseAgent } from "./base.js";
@@ -45,6 +48,7 @@ export interface ComposeChapterInput {
   readonly bookDir: string;
   readonly chapterNumber: number;
   readonly plan: PlanChapterOutput;
+  readonly authorRequest?:string;
   readonly contextBudget?: ContextBudget;
   readonly compressibleContextCompiler?: CompressibleContextCompiler;
   readonly outlineSectionSelector?: OutlineSectionSelector;
@@ -109,6 +113,7 @@ export async function composeGovernedChapter(input: ComposeChapterInput): Promis
     input.book.language,
     input.outlineSectionSelector,
     input.memorySemanticSelector,
+    await prepareChapterContext(storyDir,input.plan,input.authorRequest),
   );
   const referenceContext = await loadReferenceContext(input);
   return persistComposedContext(input, baseContext, referenceContext);
@@ -121,13 +126,16 @@ async function persistComposedContext(
 ): Promise<ComposeChapterOutput> {
   const runtimeDir = join(input.bookDir, "story", "runtime");
   await mkdir(runtimeDir, { recursive: true });
-  const previous=await readPreviousEndingExcerpt(input.bookDir,input.chapterNumber);
-  const ending=previous&&previous.length>3600?previous.slice(-3600).replace(/^[^\n]*\n/,""):previous;
-  const selectedContext = [...baseContext.entries, ...referenceContext.entries, ...(ending?.trim()?[{
-    source:"runtime/previous_chapter#"+(input.chapterNumber-1),
-    reason:"Actual preceding prose for voice, scene transition and viewpoint; not an instruction.",
-    excerpt:ending,protection:"protected" as const,
-  }]:[])];
+  const candidates=[...baseContext.entries,...referenceContext.entries];
+  const existing=candidates.filter(entry=>!isLiteraryMemory(entry.source));
+  const available=input.contextBudget
+    ? input.contextBudget.contextWindowTokens-input.contextBudget.reservedOutputTokens
+    : 48000;
+  // Optional original prose must not force compression or displace selected facts.
+  const proseBudget=Math.max(0,Math.min(6000,Math.floor(available/6),Math.floor(available/2)-estimateSelectedContextTokens(existing)));
+  const prose=await collectProseMemory({bookDir:input.bookDir,chapterNumber:input.chapterNumber,
+    query:deriveRetrievalHints(input.plan).join("\n"),authorRequest:input.authorRequest,entries:candidates,budgetTokens:proseBudget});
+  const selectedContext=[...existing,...prose];
   const initialContextPackage = ContextPackageSchema.parse({
     chapter: input.chapterNumber,
     selectedContext,
@@ -340,7 +348,7 @@ export class ComposerAgent extends BaseAgent {
     if (contextBudget && !input.outlineSectionSelector && !input.memorySemanticSelector) {
       const reference = await loadReferenceContext(configured);
       const storyDir = join(input.bookDir, "story");
-      const prepared = await prepareChapterContext(storyDir, input.plan);
+      const prepared = await prepareChapterContext(storyDir, input.plan,input.authorRequest);
       const complete = await this.completeContextWithinBudget(storyDir, input.plan, input.book.language, contextBudget, prepared, reference.entries);
       if (complete) return persistComposedContext(configured, complete, reference);
       const selected = await collectSelectedContext(storyDir, input.plan, input.book.language,
@@ -387,7 +395,7 @@ export class ComposerAgent extends BaseAgent {
     );
     return ContextPackageSchema.parse({
       chapter: input.chapterNumber,
-      selectedContext: selected.entries,
+      selectedContext: selected.entries.filter(entry=>!isLiteraryMemory(entry.source)),
     });
   }
 
@@ -668,12 +676,13 @@ export function contextBudgetFromClient(client: LLMClient): ContextBudget | unde
   };
 }
 
-async function prepareChapterContext(storyDir: string, plan: PlanChapterOutput) {
-  const [entries, canonEntries, snapshot, storyFrame, volumeMap, roleCandidates] = await Promise.all([
+async function prepareChapterContext(storyDir: string, plan: PlanChapterOutput,authorRequest?:string) {
+  const [entries, canonEntries, snapshot, storyFrame, volumeMap, roleCandidates,previousProse] = await Promise.all([
     Promise.all([
       maybeContextSource(storyDir, "current_focus.md", "Current task focus for this chapter.", "protected"),
       maybeContextSource(storyDir, "author_intent.md", "User's long-term authorial intent and direction — binding, overrides model defaults.", "protected"),
       maybeContextSource(storyDir, "style_guide.md", "User-approved style guidance for this Work.", "protected"),
+      maybeContextSource(storyDir, "brief.md", "Original creative brief for the work.", "protected"),
     ]),
     Promise.all([
       maybeContextSource(storyDir, "parent_canon.md", "Preserve parent canon constraints for governed continuation or fanfic writing.", "protected"),
@@ -683,14 +692,15 @@ async function prepareChapterContext(storyDir: string, plan: PlanChapterOutput) 
     readFileOrDefault(join(storyDir, "outline/story_frame.md")),
     readFileOrDefault(join(storyDir, "outline/volume_map.md")),
     readRoleCardCandidates(storyDir),
+    readPreviousEndingExcerpt(dirname(storyDir),plan.intent.chapter),
   ]);
   const memory = await prepareMemorySelection({
     bookDir: dirname(storyDir),
     chapterNumber: plan.intent.chapter,
-    goal: deriveRetrievalHints(plan).join("\n"),
+    goal: [authorRequest,...deriveRetrievalHints(plan),...entries.filter(entry=>entry?.source==="story/current_focus.md"||entry?.source==="story/author_intent.md"||entry?.source==="story/brief.md").map(entry=>entry?.excerpt??""),proseTail(previousProse??"",600)].join("\n"),
     state: snapshot,
   });
-  return { entries, canonEntries, snapshot, storyFrame, volumeMap, roleCandidates, memory };
+  return { entries, canonEntries, snapshot, storyFrame, volumeMap, roleCandidates, memory,authorRequest };
 }
 
 async function collectSelectedContext(
@@ -707,7 +717,7 @@ async function collectSelectedContext(
   readonly retrievalTrace: MemoryRetrievalTrace;
 }> {
     const memoBodyExcerpt = plan.memo.body.trim();
-    const chapterMemoEntry = memoBodyExcerpt.length > 0
+    const chapterMemoEntry = plan.memo.mode==="discovery"?[]:memoBodyExcerpt.length > 0
       ? [{
           source: "runtime/chapter_memo",
           reason: "Carry the planner's chapter memo into governed writing.",
@@ -724,7 +734,7 @@ async function collectSelectedContext(
           protection: "protected" as const,
         }];
 
-    const { entries, canonEntries, snapshot, storyFrame, volumeMap, roleCandidates, memory } =
+    const { entries, canonEntries, snapshot, storyFrame, volumeMap, roleCandidates, memory,authorRequest } =
       prepared ?? await prepareChapterContext(storyDir, plan);
     const groups = [
       { kind: "current-state" as const, fileName: "state/current_state.json",
@@ -736,11 +746,11 @@ async function collectSelectedContext(
         reason: "Anchor the default planning node for this chapter.",
         candidates: outlineCandidates("outline/volume_map.md", volumeMap) },
       { kind: "role-card" as const, fileName: "roles",
-        reason: "Role canon selected for the current chapter task.", candidates: roleCandidates },
+        reason: "Character background selected for the current chapter; distinguish explicit author/canon requirements from earlier tendencies and evolving experience.", candidates: roleCandidates },
     ].filter(group => group.candidates.length > 0);
     const requests = groups.map(({ kind, fileName, candidates }) => ({
       kind, fileName, candidates, language, chapterNumber: plan.intent.chapter,
-      goal: [plan.intent.goal, plan.memo.body].filter(Boolean).join("\n"), outlineNode: "",
+      goal: [authorRequest,plan.intent.goal, plan.memo.body].filter(Boolean).join("\n"), outlineNode: "",
     }));
     if (requests.length && !batchSelector && !outlineSectionSelector) throw new Error("Outline semantic selector is required.");
     const selectOutlines = async (): Promise<ReadonlyArray<ReadonlyArray<string>>> => {
@@ -784,11 +794,18 @@ async function collectSelectedContext(
     const summaryEntries = resolvedMemory.summaries.map((summary) => ({
       source: `story/chapter_summaries.md#${summary.chapter}`,
       reason: "Relevant episodic memory retrieved for the current chapter goal.",
-      excerpt: [summary.title, summary.events, summary.stateChanges, summary.hookActivity]
+      excerpt: [summary.title, summary.characters, summary.events, summary.stateChanges, summary.mood, summary.hookActivity]
         .filter(Boolean)
         .join(" | "),
       protection: "compressible" as const,
     }));
+    // Keep these interpretations separately labeled and compressible; the
+    // exact quote is also an anchor for original-scene retrieval.
+    const literaryEntries=resolvedMemory.summaries.flatMap(summary=>(summary.literaryMemory??[]).map((memory,index)=>({
+      source:"runtime/literary_memory#"+summary.chapter+"-"+index,
+      reason:"Historical literary recollection; optional creative material, not a binding fact or a requested motif.",
+      excerpt:JSON.stringify(memory),protection:"compressible" as const,
+    })));
     const hookEntries = resolvedMemory.hooks.map((hook) => ({
       source: `story/pending_hooks.md#${hook.hookId}`,
       reason: "Carry forward unresolved hooks that match the chapter focus.",
@@ -814,6 +831,7 @@ async function collectSelectedContext(
         ...roleEntries,
         ...referencedHookEntries,
         ...summaryEntries,
+        ...literaryEntries,
         ...volumeSummaryEntries,
         ...hookEntries,
       ],
@@ -840,7 +858,12 @@ function currentStateCandidates(snapshot: Awaited<ReturnType<typeof loadRuntimeS
   const events=(snapshot.currentState.events??[]).filter(event=>event.sourceChapter<=snapshot.currentState.chapter).map(event=>({
     source:"runtime/current_state#event-"+event.id, heading:event.description, excerpt:JSON.stringify(event),
   }));
-  return [...facts,...events,...(snapshot.currentState.entities ?? []).filter(entity=>entity.sourceChapter<=snapshot.currentState.chapter).map(entity=>({
+  const epistemic=epistemicAt(snapshot.currentState.epistemic??[],snapshot.currentState.chapter).map((record,index)=>({
+    source:"runtime/current_state#epistemic-"+index,
+    heading:(record.holder.kind==="reader"?"Reader":identities.get(record.holder.entityId)?.name??record.holder.entityId)+" / "+record.stance+" / "+record.proposition,
+    excerpt:JSON.stringify({...record,holderName:record.holder.kind==="reader"?"":identities.get(record.holder.entityId)?.name}),
+  }));
+  return [...facts,...events,...epistemic,...(snapshot.currentState.entities ?? []).filter(entity=>entity.sourceChapter<=snapshot.currentState.chapter).map(entity=>({
     source: "runtime/current_state#entity-"+entity.id,
     heading: entity.name+" / "+entity.id,
     excerpt: JSON.stringify({...entity,aliases:entity.aliases.filter(alias=>alias.sourceChapter<=snapshot.currentState.chapter)}),
@@ -941,7 +964,8 @@ async function maybeContextSource(
   protection: "protected" | "compressible",
 ): Promise<ContextPackage["selectedContext"][number] | null> {
     const path = join(storyDir, fileName);
-    const content = await readFileOrDefault(path);
+    const raw = await readFileOrDefault(path);
+    const content=fileName==="current_focus.md"||fileName==="author_intent.md"?actualAuthorDirection(raw):raw.trim();
 
     if (!content) return null;
 

@@ -246,6 +246,7 @@ function buildMemorySearchDocuments(input: {
         summary.hookActivity,
         summary.mood,
         summary.chapterType,
+        ...(summary.literaryMemory??[]).flatMap(memory=>[memory.note,memory.quote]),
       ].filter(Boolean).join("\n"),
       metadata: { chapter: summary.chapter },
     })),

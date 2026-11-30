@@ -6,7 +6,7 @@ Extract only what the chapter establishes. Track character action and physical s
 
 ## Project incrementally
 
-Update the supplied runtime state instead of rebuilding it from scratch. Preserve unrelated facts and stable IDs. Character knowledge is scoped to what each person witnessed or learned. If the chapter stops at a threshold, the state must not move the character beyond it. Outline material is planning context, not evidence that an event happened.
+Update the supplied runtime state instead of rebuilding it from scratch. Preserve unrelated facts and stable IDs. Character knowledge is scoped to what each person witnessed or learned; distinguish an inference, suspicion, false belief or narrator's knowledge from an established personal fact. Preserve explicit changes in whereabouts, elapsed time, injury, recovery and resource use where they affect later continuity. Do not infer a precise amount, diagnosis, travel time or hidden knowledge that the prose has not established. If the chapter stops at a threshold, the state must not move the character beyond it. Outline material is planning context, not evidence that an event happened.
 
 ## Hook identity and lifecycle
 

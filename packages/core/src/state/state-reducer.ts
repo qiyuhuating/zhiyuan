@@ -59,6 +59,10 @@ export function applyRuntimeStateDelta(params: {
     const existing=(snapshot.currentState.events??[]).filter(event=>!allowReapply||event.sourceChapter!==delta.chapter);
     currentState.events=[...existing,...delta.eventOps.map(event=>({...event,sourceChapter:delta.chapter}))];
   }
+  if(delta.epistemicOps!==undefined||snapshot.currentState.epistemic!==undefined){
+    const existing=(snapshot.currentState.epistemic??[]).filter(record=>!allowReapply||record.sourceChapter!==delta.chapter);
+    currentState.epistemic=[...existing,...(delta.epistemicOps??[]).map(record=>({...record,sourceChapter:delta.chapter}))];
+  }
   const chapterSummaries = applySummaryDelta(snapshot.chapterSummaries, delta, allowReapply);
 
   const next: RuntimeStateSnapshot = {

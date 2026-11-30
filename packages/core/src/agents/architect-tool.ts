@@ -43,6 +43,6 @@ export const FoundationCastIndexToolSchema = Type.Object({
 export function foundationCastDocumentsToolSchema(roles:readonly {name:string}[]) {
   return Type.Object(Object.fromEntries(roles.map((role,index)=>[
     `role_${index+1}_content`,
-    Type.String({minLength:1,description:`Concise Markdown card for ${role.name}: present motive, knowledge, relationship pressure and limits relevant to the opening. Submit text directly.`}),
+    Type.String({minLength:1,description:`An individual opening portrait of ${role.name}, in freely chosen Markdown prose. Choose depth and length appropriate to this character; a few telling details can be enough. Leave future development open. Submit text directly.`}),
   ])),{additionalProperties:false});
 }

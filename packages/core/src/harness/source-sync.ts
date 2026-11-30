@@ -343,6 +343,7 @@ function artifactKindFor(workPath: string): string {
   if (/\.(?:png|jpe?g|webp|gif)$/iu.test(path)) return "image";
   if(path.startsWith("translated/")&&path.endsWith(".json"))return "translation-chapter";
   if(path.startsWith("source/")&&path.endsWith(".json"))return "source-chapter";
+  if(/^drafts\/chapter-\d+\.md$/.test(path))return "pending-draft";
   if(/^chapters\/\d+(?:_[^/]+)?\.md$/.test(path))return "chapter";
   return "file";
 }

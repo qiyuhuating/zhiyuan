@@ -17,6 +17,13 @@ export function renderCreativeContext(entries: readonly ContextSource[], languag
   for(const entry of entries){
     const excerpt=entry.excerpt?.trim();
     if(!excerpt||entry.source==="runtime/chapter_memo")continue;
+    if(entry.source.startsWith("runtime/current_state#epistemic-")){
+      const record=JSON.parse(excerpt) as {holder:{kind:"reader"|"character";entityId?:string};holderName?:string;proposition:string;stance:"knows"|"believes"|"suspects"|"unaware";sourceChapter:number;acquisition?:{mode:string;eventId:string;fromEntityId?:string}};
+      const holder=record.holder.kind==="reader"?(zh?"读者":"Reader"):(record.holderName??record.holder.entityId);
+      const stance=zh?({knows:"已知",believes:"相信",suspects:"怀疑",unaware:"明确尚不知情"})[record.stance]:record.stance;
+      lines.add((zh?"认知记录（非客观事实）：":"Epistemic record (not a world fact): ")+holder+" / "+stance+" / "+record.proposition+(record.acquisition?(zh?"（获取方式：":" (acquired by: ")+record.acquisition.mode+")":""));
+      continue;
+    }
     if(entry.source.startsWith("runtime/current_state#")){
       if(entry.source.includes("#event-")){
         const event=events.get(entry.source.slice("runtime/current_state#event-".length));
@@ -46,7 +53,11 @@ export function renderCreativeContext(entries: readonly ContextSource[], languag
       lines.add(i>=0?excerpt.slice(i+3):excerpt);
     }else if(entry.source.startsWith("story/pending_hooks.md#")){
       const parts=excerpt.split(" | ");
-      lines.add(parts.length>=4?parts.slice(3).join(" | "):excerpt);
+      lines.add(parts.length>=4?parts.slice(3).filter(part=>!part.startsWith("prerequisites: ")&&!part.startsWith("arc: ")).join(" | "):excerpt);
+    }else if(entry.source.startsWith("story/chapter_summaries.md#")){
+      lines.add((zh?"第":"Chapter ")+entry.source.split("#").at(-1)+(zh?"章回忆：":": ")+excerpt);
+    }else if(entry.source.startsWith("story/roles/")){
+      lines.add((zh?"人物画像（含早期倾向，结合后续经历理解）：":"Character background (including earlier tendencies; read in light of later experience): ")+entry.source.split("/").at(-1)?.replace(/\.md$/u,"")+"\n"+excerpt);
     }else{
       lines.add(excerpt);
     }
