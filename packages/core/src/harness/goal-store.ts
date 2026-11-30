@@ -110,7 +110,7 @@ export class GoalStore {
   constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path),{recursive:true});
     this.db = new DatabaseSync(path);
-    this.db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
+    this.db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS runtime_goals (
         id TEXT PRIMARY KEY, plan_json TEXT NOT NULL,
@@ -139,7 +139,7 @@ export class GoalStore {
       this.db.exec("COMMIT");
       return result;
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      if(this.db.isTransaction)this.db.exec("ROLLBACK");
       throw error;
     }
   }

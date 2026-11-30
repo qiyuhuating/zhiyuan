@@ -59,7 +59,7 @@ async function fixture(rejectRevision:boolean,planningMode?:"memo"|"discovery",r
           const first=calls.filter(c=>c.tool==="submit_disclosure_comparison").length===1;
           value={comparisons:data.expectations.map((e:{index:number})=>({expectationIndex:e.index,outcome:e.index===0?"consistent":"inconclusive",readingIndices:e.index===0?[first?99:0]:[],explanation:e.index===0?"The transaction remains an open question.":"No reading addresses this expectation."}))};break;
         }
-        case "submit_chapter_draft":chapter++;value={title:"Departure",content:chapter===1?old+"\n\nMara had not heard that the key was sold.\n\nThe blue kettle sang a peculiar note.":old};break;
+        case "submit_chapter_draft":chapter++;value={title:"Departure",content:chapter===1?old+"\n\nMara had not heard that the key was sold.\n\nThe blue kettle sang a peculiar note.\n\nAnother Mara waited at the station.":old};break;
         case "submit_literary_review":{
           const data=JSON.parse(user),bad=data.sources[0].numberedLines.includes(old)||rejectRevision;
           value={decision:bad?"revise":"pass",repairScope:"structural",summary:bad?"The prose reads as an operations report.":"The scene uses concrete action and meaningful silence.",observations:bad?[{code:"report-voice",summary:issue.summary,assessment:"issue",category:"quality",sourceRefs:[{sourceId:data.sources[0].sourceId,startLine:1,endLine:1}]}]:[]};break;
@@ -71,7 +71,7 @@ async function fixture(rejectRevision:boolean,planningMode?:"memo"|"discovery",r
           value={preferred,rationale:"Concrete action and silence are more evocative than an abstract transaction report.",evidence:[{candidate:"A",quote:"“"+data.candidates.A.split("\n")[0]+"”"},{candidate:"B",quote:"“"+data.candidates.B.split("\n")[0]+"”"}]};break;
         }
         case "submit_runtime_state_delta":value={...(rejectSettlement?{entityOps:[{id:"mara",kind:"character",name:"Mara (key holder)",evidence:"Mara completed the transaction.",aliases:[]}]}:chapter===1?{
-          entityOps:[{id:"mara",kind:"character",name:"Mara",evidence:"Mara completed the transaction.",aliases:[]}],
+          entityOps:[{id:"mara",kind:"character",name:"Mara",evidence:"Mara completed the transaction.",aliases:[]},{id:"mara-station",kind:"character",name:"Mara",evidence:"Another Mara waited at the station.",aliases:[]}],
           eventOps:[{id:"transaction",description:"Mara completed a transaction",evidence:"Mara completed the transaction.",participants:["mara"],causes:[]}],
           epistemicOps:[{holder:{kind:"character",entityId:"mara"},proposition:"The key was sold.",propositionId:"key-sale",stance:"unaware",evidence:"Mara had not heard that the key was sold."},{holder:{kind:"character",entityId:"mara"},proposition:"The key was moved.",stance:"suspects",evidence:"Mara completed the transaction."},{holder:{kind:"reader"},proposition:"Mara completed the transaction.",stance:"knows",evidence:"Mara completed the transaction.",acquisition:{mode:"disclosed",eventId:"transaction"}}]
         }:{}),postSettlement:"Mara leaves the key and departs.",factOps:{upsert:[],expire:[]},hookOps:{upsert:[],mention:[],resolve:[],defer:[]},newHookCandidates:rejectHook?[{type:"mystery",expectedPayoff:"later",notes:"A promise",dependsOn:["unregistered"]}]:[],chapterSummary:{title:"Departure",characters:"Mara",events:"Mara leaves",stateChanges:"Key on sill",hookActivity:"",mood:"restrained",chapterType:"action",literaryMemory:[{note:"Mara hears the kettle as a companion in an empty house.",quote:"The blue kettle sang a peculiar note."},{note:"Unsupported invention.",quote:"She found a red dragon."}]}};break;
@@ -151,7 +151,8 @@ async function fixture(rejectRevision:boolean,planningMode?:"memo"|"discovery",r
     expect(savedMemory[0]?.literaryMemory).toEqual([{note:"Mara hears the kettle as a companion in an empty house.",quote:priorVoice}]);
     expect(savedMemory[1]?.literaryMemory).toBeUndefined();
     expect((await loadRuntimeStateSnapshot(bookDir)).currentState.epistemic?.map(record=>record.stance)).toEqual(["unaware","suspects","knows"]);
-    expect(creativeRequest).toContain("Epistemic record (not a world fact): Mara / suspects / The key was moved.");
+    expect(creativeRequest).toContain("Epistemic record (not a world fact): Mara [mara] / suspects / The key was moved.");
+    expect(creativeRequest).toContain("Mara [mara-station]");
     expect(creativeRequest).toContain("Epistemic record (not a world fact): Reader / knows / Mara completed the transaction.");
     expect((await loadRuntimeStateSnapshot(bookDir)).currentState.epistemic?.find(record=>record.holder.kind==="reader")?.acquisition).toEqual({mode:"disclosed",eventId:"transaction"});
     expect((await state.loadChapterIndex(id)).map(c=>c.editorialStatus)).toEqual(["draft","draft"]);

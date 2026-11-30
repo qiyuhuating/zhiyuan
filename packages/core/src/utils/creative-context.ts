@@ -1,7 +1,7 @@
 import type { ContextSource } from "../models/input-governance.js";
 
 type NarrativeEvent={id:string;description:string;sourceChapter:number;causes?:{eventId:string}[]};
-type NarrativeEntity={name:string;sourceChapter:number;aliases?:{name:string;sourceChapter:number}[]};
+type NarrativeEntity={name:string;displayName?:string;sourceChapter:number;aliases?:{name:string;sourceChapter:number}[]};
 
 /** Presentation only: settlement and audit retain the exact original governed entries. */
 export function renderCreativeContext(entries: readonly ContextSource[], language:"zh"|"en"):string {
@@ -36,7 +36,7 @@ export function renderCreativeContext(entries: readonly ContextSource[], languag
       if(entry.source.includes("#entity-")){
         const entity=JSON.parse(excerpt) as NarrativeEntity;
         const aliases=entity.aliases?.map(alias=>alias.name+(zh?"（第"+alias.sourceChapter+"章）":" (ch. "+alias.sourceChapter+")")).join(zh?"、":", ");
-        lines.add(entity.name+(aliases?(zh?"，别名："+aliases:", aliases: "+aliases):""));
+        lines.add((entity.displayName??entity.name)+(aliases?(zh?"，别名："+aliases:", aliases: "+aliases):""));
         continue;
       }
       const fields=new Map(excerpt.split("\n").map(line=>{const i=line.indexOf(": ");return i<0?[line,""]:[line.slice(0,i),line.slice(i+2)]}));
@@ -44,7 +44,8 @@ export function renderCreativeContext(entries: readonly ContextSource[], languag
         const start=fields.get("validFromChapter"),end=fields.get("validUntilChapter");
         const when=end&&end!=="current"?(zh?"第"+start+"至"+end+"章（历史）：":"Ch. "+start+"–"+end+" (historical): "):(zh?"当前：":"Current: ");
         const alias=fields.get("aliases");
-        lines.add(when+fields.get("subject")+(alias?" ("+alias+")":"")+" / "+fields.get("predicate")+"： "+fields.get("object"));
+        const subjectIdentity=fields.get("subjectIdentity"),objectIdentity=fields.get("objectIdentity");
+        lines.add(when+fields.get("subject")+(subjectIdentity?" ["+subjectIdentity+"]":"")+(alias?" ("+alias+")":"")+" / "+fields.get("predicate")+"： "+fields.get("object")+(objectIdentity?" ["+objectIdentity+"]":""));
         continue;
       }
     }

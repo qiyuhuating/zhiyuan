@@ -700,7 +700,19 @@ async function prepareChapterContext(storyDir: string, plan: PlanChapterOutput,a
     goal: [authorRequest,...deriveRetrievalHints(plan),...entries.filter(entry=>entry?.source==="story/current_focus.md"||entry?.source==="story/author_intent.md"||entry?.source==="story/brief.md").map(entry=>entry?.excerpt??""),proseTail(previousProse??"",600)].join("\n"),
     state: snapshot,
   });
-  return { entries, canonEntries, snapshot, storyFrame, volumeMap, roleCandidates, memory,authorRequest };
+  const groups = [
+      { kind: "current-state" as const, fileName: "state/current_state.json",
+        reason: "Current-state fact selected for the current chapter task.", candidates: currentStateCandidates(snapshot) },
+      { kind: "story-frame" as const, fileName: "outline/story_frame.md",
+        reason: "Preserve canon constraints referenced by the active chapter brief or hard constraints.",
+        candidates: outlineCandidates("outline/story_frame.md", storyFrame) },
+      { kind: "volume-map" as const, fileName: "outline/volume_map.md",
+        reason: "Anchor the default planning node for this chapter.",
+        candidates: outlineCandidates("outline/volume_map.md", volumeMap) },
+      { kind: "role-card" as const, fileName: "roles",
+        reason: "Character background selected for the current chapter; distinguish explicit author/canon requirements from earlier tendencies and evolving experience.", candidates: roleCandidates },
+    ].filter(group => group.candidates.length > 0);
+  return { entries, canonEntries, snapshot, groups, memory,authorRequest };
 }
 
 async function collectSelectedContext(
@@ -734,20 +746,8 @@ async function collectSelectedContext(
           protection: "protected" as const,
         }];
 
-    const { entries, canonEntries, snapshot, storyFrame, volumeMap, roleCandidates, memory,authorRequest } =
+    const { entries, canonEntries, snapshot, groups, memory,authorRequest } =
       prepared ?? await prepareChapterContext(storyDir, plan);
-    const groups = [
-      { kind: "current-state" as const, fileName: "state/current_state.json",
-        reason: "Current-state fact selected for the current chapter task.", candidates: currentStateCandidates(snapshot) },
-      { kind: "story-frame" as const, fileName: "outline/story_frame.md",
-        reason: "Preserve canon constraints referenced by the active chapter brief or hard constraints.",
-        candidates: outlineCandidates("outline/story_frame.md", storyFrame) },
-      { kind: "volume-map" as const, fileName: "outline/volume_map.md",
-        reason: "Anchor the default planning node for this chapter.",
-        candidates: outlineCandidates("outline/volume_map.md", volumeMap) },
-      { kind: "role-card" as const, fileName: "roles",
-        reason: "Character background selected for the current chapter; distinguish explicit author/canon requirements from earlier tendencies and evolving experience.", candidates: roleCandidates },
-    ].filter(group => group.candidates.length > 0);
     const requests = groups.map(({ kind, fileName, candidates }) => ({
       kind, fileName, candidates, language, chapterNumber: plan.intent.chapter,
       goal: [authorRequest,plan.intent.goal, plan.memo.body].filter(Boolean).join("\n"), outlineNode: "",
@@ -841,15 +841,33 @@ async function collectSelectedContext(
 
 function currentStateCandidates(snapshot: Awaited<ReturnType<typeof loadRuntimeStateSnapshot>>) {
   const identities = new Map(snapshot.currentState.entities?.map(entity => [entity.id, entity]) ?? []);
+  const aliasesById=new Map<string,string>();
+  const nameOwners=new Map<string,string>();
+  const ambiguousNames=new Set<string>();
+  const nameKey=(name:string)=>name.normalize("NFC").trim();
+  for(const entity of snapshot.currentState.entities??[]){
+    if(entity.sourceChapter>snapshot.currentState.chapter)continue;
+    const aliases=entity.aliases.filter(alias=>alias.sourceChapter<=snapshot.currentState.chapter).map(alias=>alias.name);
+    aliasesById.set(entity.id,aliases.join(", "));
+    for(const name of [entity.name,...aliases]){
+      const key=nameKey(name),owner=nameOwners.get(key);
+      if(owner!==undefined&&owner!==entity.id)ambiguousNames.add(key);
+      else nameOwners.set(key,entity.id);
+    }
+  }
+  const needsIdentity=(name:string)=>ambiguousNames.has(nameKey(name));
+  const displayName=(name:string,id:string)=>needsIdentity(name)?name+" ["+id+"]":name;
   const facts = snapshot.currentState.facts.map((fact, index) => ({
     source: `runtime/current_state#${index + 1}-${slugifyAnchor(`${fact.subject}-${fact.predicate}`)}`,
     heading: `${fact.subject} / ${fact.predicate}`,
     excerpt: [
       `subject: ${fact.subject}`,
-      ...(fact.subjectId ? [`subjectId: ${fact.subjectId}`, `aliases: ${(identities.get(fact.subjectId)?.aliases ?? []).filter(alias=>alias.sourceChapter<=snapshot.currentState.chapter).map(alias=>alias.name).join(", ")}`] : []),
+      ...(fact.subjectId ? [`subjectId: ${fact.subjectId}`, `aliases: ${aliasesById.get(fact.subjectId)??""}`] : []),
+      ...(fact.subjectId&&needsIdentity(fact.subject)?[`subjectIdentity: ${fact.subjectId}`]:[]),
       `predicate: ${fact.predicate}`,
       `object: ${fact.object}`,
       ...(fact.objectEntityId ? [`objectEntityId: ${fact.objectEntityId}`] : []),
+      ...(fact.objectEntityId&&needsIdentity(fact.object)?[`objectIdentity: ${fact.objectEntityId}`]:[]),
       `sourceChapter: ${fact.sourceChapter}`,
       `validFromChapter: ${fact.validFromChapter}`,
       fact.validUntilChapter === null ? "validUntilChapter: current" : `validUntilChapter: ${fact.validUntilChapter}`,
@@ -861,12 +879,12 @@ function currentStateCandidates(snapshot: Awaited<ReturnType<typeof loadRuntimeS
   const epistemic=epistemicAt(snapshot.currentState.epistemic??[],snapshot.currentState.chapter).map((record,index)=>({
     source:"runtime/current_state#epistemic-"+index,
     heading:(record.holder.kind==="reader"?"Reader":identities.get(record.holder.entityId)?.name??record.holder.entityId)+" / "+record.stance+" / "+record.proposition,
-    excerpt:JSON.stringify({...record,holderName:record.holder.kind==="reader"?"":identities.get(record.holder.entityId)?.name}),
+    excerpt:JSON.stringify({...record,holderName:record.holder.kind==="reader"?"":displayName(identities.get(record.holder.entityId)?.name??record.holder.entityId,record.holder.entityId)}),
   }));
   return [...facts,...events,...epistemic,...(snapshot.currentState.entities ?? []).filter(entity=>entity.sourceChapter<=snapshot.currentState.chapter).map(entity=>({
     source: "runtime/current_state#entity-"+entity.id,
     heading: entity.name+" / "+entity.id,
-    excerpt: JSON.stringify({...entity,aliases:entity.aliases.filter(alias=>alias.sourceChapter<=snapshot.currentState.chapter)}),
+    excerpt: JSON.stringify({...entity,...(needsIdentity(entity.name)?{displayName:displayName(entity.name,entity.id)}:{}),aliases:entity.aliases.filter(alias=>alias.sourceChapter<=snapshot.currentState.chapter)}),
   }))];
 }
 

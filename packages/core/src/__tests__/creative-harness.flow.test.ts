@@ -200,6 +200,16 @@ describe("creative harness mini-flows", () => {
       expect(episodes.requireEpisode(handle.episode.id).status).toBe("running");
       expect(episodes.listEvents(handle.episode.id).some(e=>e.type==="episode-completed")).toBe(false);
       db.exec("DROP TRIGGER reject_terminal_event");
+      const admission={episodeId:handle.episode.id,workId:"script-work",type:"model-admitted",payload:{model:"fixture"}};
+      const start={...admission,type:"model-call-started"};
+      db.exec("CREATE TRIGGER reject_model_start BEFORE INSERT ON creative_episode_events WHEN NEW.type = 'model-call-started' BEGIN SELECT RAISE(ABORT, 'fixture model start failure'); END;");
+      expect(()=>episodes.appendBatch([admission,start])).toThrow(/fixture model start failure/);
+      expect(episodes.listEvents(handle.episode.id,"model-admitted")).toEqual([]);
+      db.exec("DROP TRIGGER reject_model_start");
+      episodes.appendBatch([admission,start]);
+      const batch=episodes.listEvents(handle.episode.id).slice(-2);
+      expect(batch.map(event=>event.type)).toEqual(["model-admitted","model-call-started"]);
+      expect(batch[1]!.seq).toBe(batch[0]!.seq+1);
       db.exec("CREATE TRIGGER reject_start_event BEFORE INSERT ON creative_episode_events WHEN NEW.type = 'episode-started' BEGIN SELECT RAISE(ABORT, 'fixture start failure'); END;");
       expect(()=>runtime.startEpisode({episodeId:"episode-atomic-start",profileId:"script"})).toThrow(/fixture start failure/);
       expect(episodes.getEpisode("episode-atomic-start")).toBeUndefined();
@@ -210,6 +220,8 @@ describe("creative harness mini-flows", () => {
     const receipts=episodes.listEvents(handle.episode.id).filter(e=>e.type==="episode-completed");
     expect(receipts).toHaveLength(1);
     expect(receipts[0]!.timestamp).toBe(terminal.completedAt);
+    expect(episodes.listEvents(handle.episode.id,"episode-completed")).toEqual(receipts);
+    expect(episodes.listEvents(handle.episode.id,"model-call-completed")).toEqual([]);
     episodes.create({
       version: 2,
       id: "episode-interrupted",
@@ -221,8 +233,13 @@ describe("creative harness mini-flows", () => {
     });
     expect(episodes.recoverInterruptedEpisodes("2026-08-26T00:01:00.000Z")).toBe(0);
     const legacyDb = new DatabaseSync(join(root, ".inkos", "harness.sqlite"));
-    legacyDb.exec("UPDATE creative_episodes SET owner_pid = NULL WHERE status = 'running'");
-    legacyDb.close();
+    try {
+      legacyDb.exec("BEGIN IMMEDIATE");
+      // Recovery must remain a read when no abandoned episode exists, even with another writer.
+      expect(episodes.recoverInterruptedEpisodes()).toBe(0);
+      legacyDb.exec("ROLLBACK");
+      legacyDb.exec("UPDATE creative_episodes SET owner_pid = NULL WHERE status = 'running'");
+    } finally { legacyDb.close(); }
     expect(episodes.recoverInterruptedEpisodes("2026-08-26T00:01:00.000Z")).toBe(1);
 
     const after = await loadWorkManifest(root, "script-work");

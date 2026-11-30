@@ -44,11 +44,11 @@ export class LocalSearchIndex {
     this.path = path === ":memory:" ? path : resolve(path);
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
+    this.db.exec("PRAGMA busy_timeout = 5000");
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec("PRAGMA synchronous = NORMAL");
     this.db.exec("PRAGMA temp_store = MEMORY");
     if (options) this.db.exec("PRAGMA cache_size = -"+Math.max(128,Math.floor(options.cacheKiB)));
-    this.db.exec("PRAGMA busy_timeout = 5000");
     this.db.exec("PRAGMA foreign_keys = ON");
     this.initializeSchema();
   }
@@ -113,7 +113,7 @@ export class LocalSearchIndex {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       if (delta && !this.hasRevision(scope,delta.baseRevision)) {
-        this.db.exec("ROLLBACK");
+        if(this.db.isTransaction)this.db.exec("ROLLBACK");
         return false;
       }
       const existing = delta ? [] : this.db.prepare(
@@ -150,7 +150,7 @@ export class LocalSearchIndex {
       this.db.exec("COMMIT");
       return true;
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      if(this.db.isTransaction)this.db.exec("ROLLBACK");
       throw error;
     }
   }
@@ -177,7 +177,7 @@ export class LocalSearchIndex {
     this.db.exec("BEGIN");
     try {
       return this.hasRevision(options.scope,revision) ? this.searchRanks(query,options) : undefined;
-    } finally { this.db.exec("ROLLBACK"); }
+    } finally { if(this.db.isTransaction)this.db.exec("ROLLBACK"); }
   }
 
   private searchRows(query: string, options: SearchOptions, columns: string) {

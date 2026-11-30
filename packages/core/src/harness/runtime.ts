@@ -2,7 +2,7 @@ import { projectRuntimeAdmission } from "../pipeline/runtime-admission.js";
 import { performance } from "node:perf_hooks";
 import { withWorkMutationScope, runInWorkMutationQueue } from "../utils/work-mutation-scope.js";
 import { StateManager } from "../state/manager.js";
-import { withExecutionEvidence } from "./execution-evidence.js";
+import { withExecutionEvidence, type EvidenceEntry } from "./execution-evidence.js";
 import { actionFailureFacts } from "./action-observation.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -144,16 +144,20 @@ export class CreativeHarnessRuntime {
             this.episodes.append(event);
           },
         };
-        return withExecutionEvidence((type, payload) => {
+        const appendEvidence=(type:string,payload:Record<string,unknown>)=>({episodeId:input.handle.episode.id,workId:actionWorkId,capabilityId:capability.id,actionId:action.id,type,payload:{...payload,actionExecutionId}});
+        const sink=(type:string,payload:Record<string,unknown>)=>{
           if (type === "work-artifacts-synced" && typeof payload.workId === "string") {
             actionWorkId = payload.workId;
             if (!this.episodes.requireEpisode(input.handle.episode.id).workId) this.episodes.bindWork(input.handle.episode.id, actionWorkId);
           }
-          this.episodes.append({
-            episodeId: input.handle.episode.id, workId: actionWorkId, capabilityId: capability.id, actionId: action.id,
-            type, payload: { ...payload, actionExecutionId },
-          });
-        }, () => this.capabilities.invoke(
+          this.episodes.append(appendEvidence(type,payload));
+        };
+        return withExecutionEvidence(Object.assign(sink,{batch:(entries:readonly EvidenceEntry[])=>{
+          // Work binding changes the sink's identity, so it is a separate boundary.
+          if(entries.some(([type])=>type==="work-artifacts-synced")){
+            for(const [type,payload] of entries)sink(type,payload);
+          }else this.episodes.appendBatch(entries.map(([type,payload])=>appendEvidence(type,payload)));
+        }}), () => this.capabilities.invoke(
           capability.id,
           action.id,
           context,
