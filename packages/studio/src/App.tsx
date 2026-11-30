@@ -3,28 +3,12 @@ import { useHashRoute } from "./hooks/use-hash-route";
 import type { HashRoute } from "./hooks/use-hash-route";
 import { Sidebar } from "./components/Sidebar";
 import { Dashboard } from "./pages/Dashboard";
-import { WorkInspector } from "./pages/WorkInspector";
-import { ChatPage } from "./pages/ChatPage";
-import { BookDetail } from "./pages/BookDetail";
-import { ChapterReader } from "./pages/ChapterReader";
-import { Analytics } from "./pages/Analytics";
 import { ServiceListPage } from "./pages/ServiceListPage";
-import { ServiceDetailPage } from "./pages/ServiceDetailPage";
-import { ProjectSettings } from "./pages/ProjectSettings";
-import { TruthFiles } from "./pages/TruthFiles";
-import { DaemonControl } from "./pages/DaemonControl";
-import { LogViewer } from "./pages/LogViewer";
-import { StyleManager } from "./pages/StyleManager";
-import { TranslationManager } from "./pages/TranslationManager";
-import { ImportManager } from "./pages/ImportManager";
-import { RadarView } from "./pages/RadarView";
-import { DoctorView } from "./pages/DoctorView";
-import { StoryPlayer } from "./pages/StoryPlayer";
-import { StoryGraphTree } from "./pages/StoryGraphTree";
 const FlowView = lazy(() => import("./pages/FlowView"));
 const FilmWizard = lazy(() => import("./pages/FilmWizard"));
 import { LanguageSelector } from "./pages/LanguageSelector";
-import { BookSidebar, BookSidebarToggle } from "./components/chat/BookSidebar";
+const BookSidebar = lazy(() => import("./components/chat/BookSidebar").then(module => ({ default: module.BookSidebar })));
+const BookSidebarToggle = lazy(() => import("./components/chat/BookSidebar").then(module => ({ default: module.BookSidebarToggle })));
 import { useSSE } from "./hooks/use-sse";
 import { useSessionEvents } from "./hooks/use-session-events";
 import { useTheme } from "./hooks/use-theme";
@@ -33,6 +17,24 @@ import { setAppLanguage, tr } from "./lib/app-language";
 import { postApi, putApi, useApi } from "./hooks/use-api";
 import { Sun, Moon } from "lucide-react";
 import { House } from "lucide-react";
+
+const WorkInspector = lazy(() => import("./pages/WorkInspector").then(module => ({ default: module.WorkInspector })));
+const ChatPage = lazy(() => import("./pages/ChatPage").then(module => ({ default: module.ChatPage })));
+const BookDetail = lazy(() => import("./pages/BookDetail").then(module => ({ default: module.BookDetail })));
+const ChapterReader = lazy(() => import("./pages/ChapterReader").then(module => ({ default: module.ChapterReader })));
+const Analytics = lazy(() => import("./pages/Analytics").then(module => ({ default: module.Analytics })));
+const ServiceDetailPage = lazy(() => import("./pages/ServiceDetailPage").then(module => ({ default: module.ServiceDetailPage })));
+const ProjectSettings = lazy(() => import("./pages/ProjectSettings").then(module => ({ default: module.ProjectSettings })));
+const TruthFiles = lazy(() => import("./pages/TruthFiles").then(module => ({ default: module.TruthFiles })));
+const DaemonControl = lazy(() => import("./pages/DaemonControl").then(module => ({ default: module.DaemonControl })));
+const LogViewer = lazy(() => import("./pages/LogViewer").then(module => ({ default: module.LogViewer })));
+const StyleManager = lazy(() => import("./pages/StyleManager").then(module => ({ default: module.StyleManager })));
+const TranslationManager = lazy(() => import("./pages/TranslationManager").then(module => ({ default: module.TranslationManager })));
+const ImportManager = lazy(() => import("./pages/ImportManager").then(module => ({ default: module.ImportManager })));
+const RadarView = lazy(() => import("./pages/RadarView").then(module => ({ default: module.RadarView })));
+const DoctorView = lazy(() => import("./pages/DoctorView").then(module => ({ default: module.DoctorView })));
+const StoryPlayer = lazy(() => import("./pages/StoryPlayer").then(module => ({ default: module.StoryPlayer })));
+const StoryGraphTree = lazy(() => import("./pages/StoryGraphTree").then(module => ({ default: module.StoryGraphTree })));
 
 export type { HashRoute as Route } from "./hooks/use-hash-route";
 
@@ -228,6 +230,7 @@ export function App() {
 
         {/* Main Content Area */}
         <main className="flex-1 relative overflow-y-auto scroll-smooth">
+          <Suspense fallback={<div role="status" className="p-6 text-sm text-muted-foreground">{tr("加载中…", "Loading…")}</div>}>
           {route.page === "dashboard" && (
             <div className="max-w-4xl mx-auto px-6 py-12 md:px-12 lg:py-16 fade-in">
               <Dashboard nav={nav} sse={sse} theme={theme} t={t} />
@@ -389,6 +392,7 @@ export function App() {
               <FlowView projectId={route.projectId} nav={nav} theme={theme} t={t} />
             </Suspense>
           )}
+          </Suspense>
         </main>
       </div>
     </div>
