@@ -107,7 +107,10 @@ export function useHashRoute() {
   const [route, setRouteState] = useState<HashRoute>(() => parseHash(window.location.hash));
 
   useEffect(() => {
-    const onHashChange = () => setRouteState(parseHash(window.location.hash));
+    const onHashChange = () => {
+      const next = parseHash(window.location.hash);
+      setRouteState(previous => previous.page === next.page && routeToHash(previous) === routeToHash(next) ? previous : next);
+    };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);

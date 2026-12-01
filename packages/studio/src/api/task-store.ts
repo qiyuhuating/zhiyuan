@@ -1,7 +1,7 @@
 import { mkdir, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { RequestedIntent } from "@actalk/inkos-core";
-import { commitAtomicFileSet } from "@actalk/inkos-core";
+import { commitAtomicFileSet } from "@actalk/inkos-core/utils/atomic-file-set";
 
 export type StudioTaskExecutionStatus = "running" | "processing" | "completed" | "error";
 

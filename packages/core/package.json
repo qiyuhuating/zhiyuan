@@ -177,6 +177,30 @@
       "types": "./dist/utils/length-metrics.d.ts",
       "import": "./dist/utils/length-metrics.js"
     },
+    "./utils/config-loader": {
+      "types": "./dist/utils/config-loader.d.ts",
+      "import": "./dist/utils/config-loader.js"
+    },
+    "./interaction/book-session-store": {
+      "types": "./dist/interaction/book-session-store.d.ts",
+      "import": "./dist/interaction/book-session-store.js"
+    },
+    "./interactive-film/graph-store": {
+      "types": "./dist/interactive-film/graph-store.d.ts",
+      "import": "./dist/interactive-film/graph-store.js"
+    },
+    "./llm/secrets": {
+      "types": "./dist/llm/secrets.d.ts",
+      "import": "./dist/llm/secrets.js"
+    },
+    "./llm/providers/index": {
+      "types": "./dist/llm/providers/index.d.ts",
+      "import": "./dist/llm/providers/index.js"
+    },
+    "./utils/llm-endpoint-auth": {
+      "types": "./dist/utils/llm-endpoint-auth.d.ts",
+      "import": "./dist/utils/llm-endpoint-auth.js"
+    },
     "./utils/llm-env": {
       "types": "./dist/utils/llm-env.d.ts",
       "import": "./dist/utils/llm-env.js"
@@ -193,7 +217,8 @@
   "files": [
     "dist",
     "!dist/__tests__",
-    "skills"
+    "skills",
+    "native/*.node"
   ],
   "license": "AGPL-3.0-only",
   "repository": {
@@ -209,7 +234,8 @@
     "dev": "tsc --watch",
     "test": "vitest run",
     "test:flows": "vitest run src/__tests__/*.flow.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:native-text": "node ../../scripts/build-native-text-scan.mjs"
   },
   "dependencies": {
     "@mariozechner/pi-agent-core": "0.67.1",
@@ -230,6 +256,6 @@
     "vitest": "^3.0.0"
   },
   "engines": {
-    "node": ">=22.16.0"
+    "node": ">=26.14.0 <27"
   }
 }

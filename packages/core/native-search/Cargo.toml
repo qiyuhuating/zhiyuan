@@ -1,0 +1,23 @@
+[package]
+name = "zhiyuan-native-search"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "AGPL-3.0-only"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "=3.16.3", default-features = false, features = ["napi4", "dyn-symbols"] }
+napi-derive = "=3.7.2"
+libsqlite3-sys = { version = "=0.40.0", features = ["bundled"] }
+sha2 = "=0.10.9"
+
+[build-dependencies]
+napi-build = "=2.7.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

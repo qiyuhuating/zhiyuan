@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { z } from "zod";
 import type { PlanChapterOutput } from "../agents/planner.js";
@@ -43,6 +43,24 @@ export async function savePersistedPlan(
     plannerInputs: plan.plannerInputs,
   });
   await writeFile(planPath(bookDir, plan.memo.chapter), `${JSON.stringify(value, null, 2)}\n`, "utf-8");
+}
+
+/** Create a resumable chapter intent without making a model invent a plan. */
+export async function createDiscoveryPlan(input:{
+  bookDir:string;chapterNumber:number;language:"zh"|"en";instruction?:string;
+}):Promise<PlanChapterOutput>{
+  const {bookDir,chapterNumber,language}=input;
+  const goal=input.instruction?.trim()||(language==="en"?"Continue the story in its own voice.":"沿着作品自身的声音继续创作。");
+  const intent=ChapterIntentSchema.parse({chapter:chapterNumber,goal});
+  const memo=ChapterMemoSchema.parse({chapter:chapterNumber,goal,
+    body:language==="en"?"Discover the chapter through the people and existing story.":"从人物与已有故事中自由发现本章。",threadRefs:[],mode:"discovery"});
+  const runtimePath=intentPath(bookDir,chapterNumber);
+  const intentMarkdown=(language==="en"?"# Open creative intent":"# 探索式创作意图")+"\n\n"+goal;
+  await mkdir(join(bookDir,"story","runtime"),{recursive:true});
+  await writeFile(runtimePath,intentMarkdown,"utf8");
+  const plan={intent,memo,intentMarkdown,plannerInputs:[],runtimePath};
+  await savePersistedPlan(bookDir,plan);
+  return plan;
 }
 
 export async function loadPersistedPlan(

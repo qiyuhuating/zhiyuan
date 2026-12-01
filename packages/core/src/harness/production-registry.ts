@@ -49,6 +49,7 @@ import {
   createBookFoundationTool,
   createFoundationRevisionTool,
   createReviewChapterTool,
+  createCharacterSimulationTool,
   createReviseChapterTool,
   createGenerateStyleGuideTool,
   createWriteChaptersTool,
@@ -196,6 +197,7 @@ export function buildProductionCapabilityRegistry(
         writeAction(createWriteChaptersTool(environment.pipeline, environment.work.id, {
           language: lang, activeSkills: environment.activeSkills, workerSkills: environment.workerSkills,
         })),
+        readAction(createCharacterSimulationTool(environment.pipeline, environment.work.id)),
         committedAction(createReviewChapterTool(environment.pipeline, environment.work.id, {
           language: lang, activeSkills: environment.activeSkills, workerSkills: environment.workerSkills,
         })),

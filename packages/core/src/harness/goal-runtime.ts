@@ -30,15 +30,33 @@ export class GoalRuntime {
     }
   }
 
-  approve(id: string): GoalSnapshot {
-    const snapshot = this.store.require(id);
-    for (const node of snapshot.plan.nodes) this.validate(snapshot.plan,node);
-    return this.store.approve(id);
+  /** A model may propose repairs to pending nodes; only the host can approve them. */
+  async replan(id:string, propose:(snapshot:GoalSnapshot)=>Promise<{nodes:GoalNode[];reason:string}>,signal?:AbortSignal):Promise<GoalSnapshot> {
+    const snapshot=this.store.require(id);
+    if(snapshot.status!=="paused"||!snapshot.plan.sessionId||snapshot.tasks.some(task=>["running","verifying","paused"].includes(task.status)))
+      return goalError("Replanning requires quiescent pending tasks; reconcile uncertain writes or receipts first.");
+    signal?.throwIfAborted();
+    const proposal=await propose(snapshot);
+    signal?.throwIfAborted();
+    for(const node of proposal.nodes) {
+      const original=snapshot.plan.nodes.find(n=>n.id===node.id);
+      if(!original||node.capabilityId!==original.capabilityId||node.actionId!==original.actionId||node.risk!==original.risk||
+        node.maxAttempts!==original.maxAttempts||node.timeoutMs!==original.timeoutMs||node.acceptance!==original.acceptance)
+        return goalError("Automatic replanning cannot expand the approved action or acceptance contract.");
+      this.validate(snapshot.plan,node);
+    }
+    return this.store.revisePending(id,proposal.nodes,{sessionId:snapshot.plan.sessionId,profileId:snapshot.plan.profileId,workId:snapshot.plan.workId},snapshot,proposal.reason);
   }
 
-  async runNext(id: string, verify: GoalVerifier, signal?: AbortSignal): Promise<GoalSnapshot> {
+  approve(id: string, expectedPlan?: GoalPlan): GoalSnapshot {
+    const snapshot = this.store.require(id);
+    for (const node of snapshot.plan.nodes) this.validate(snapshot.plan,node);
+    return this.store.approve(id,Date.now(),expectedPlan??snapshot.plan);
+  }
+
+  async runNext(id: string, verify: GoalVerifier, signal?: AbortSignal, concurrency = 1): Promise<GoalSnapshot> {
     signal?.throwIfAborted();
-    const claim = this.store.claimNext(id);
+    const claim = this.store.claimNext(id,Date.now(),concurrency);
     if (!claim) return this.store.require(id);
     const {plan,node,attemptId,episodeId} = claim;
     const timeout = AbortSignal.timeout(Math.max(1,claim.deadline-Date.now()));
@@ -69,7 +87,7 @@ export class GoalRuntime {
   }
 
   private completedAction(input: Pick<GoalClaim,"episodeId"|"node">) {
-    const events = this.runtime.episodes.listEvents(input.episodeId);
+    const events = this.runtime.episodes.listEvents(input.episodeId,"action-completed");
     const completed = events.filter(event=>event.type==="action-completed" && event.capabilityId===input.node.capabilityId && event.actionId===input.node.actionId);
     if (completed.length!==1) return goalError("No unique completed action receipt; reconcile without replay.","GOAL_RECEIPT_UNAVAILABLE");
     const event = completed[0]!;
@@ -88,6 +106,11 @@ export class GoalRuntime {
     this.runtime.episodes.recoverInterruptedEpisodes();
     const episode = this.runtime.episodes.getEpisode(task.episodeId);
     if (episode?.status==="running") return goalError("Task episode is still running.");
+    const completed = this.runtime.episodes.listEvents(task.episodeId,"action-completed");
+    if (node.risk==="read" && !task.receipt && completed.length===0) {
+      // No mutation can be replayed by this path. The persisted attempt budget remains intact.
+      return this.store.resetInterruptedRead(id,nodeId,task.attemptId);
+    }
     const {result,receipt} = this.completedAction({episodeId:task.episodeId,node});
     if (!task.receipt) this.store.recordReceipt(id,nodeId,task.attemptId,receipt);
     else if (task.receipt.actionExecutionId!==receipt.actionExecutionId) return goalError("Stored and authoritative receipts disagree.");

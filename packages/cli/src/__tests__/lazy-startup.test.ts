@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { createProgram } from "../program.js";
 import { createLazyProgram } from "../startup.js";
+import { parseLLMOverridesFromArgv } from "../utils.js";
 
 const entry = fileURLToPath(new URL("../../dist/index.js", import.meta.url));
 
@@ -44,5 +45,30 @@ describe("lazy CLI startup", () => {
     expect(interact.help).toContain("Run a natural-language agent interaction");
     expect(interact.urls.some(url => url.includes("/packages/core/dist/"))).toBe(false);
     expect(agent.urls.some(url => /\/packages\/core\/dist\/(?:play\/|agent\/film-authoring-tools\.js|interactive-film\/(?:export-html|export-ink|node-image)\.js|pipeline\/(?:short-fiction-runner|script-storyboard-runner)\.js)/.test(url))).toBe(false);
+  });
+});
+
+describe('llm-overrides', () => {
+  describe("parseLLMOverridesFromArgv", () => {
+    it("parses service/model/api key env and transport overrides from CLI argv", () => {
+      expect(parseLLMOverridesFromArgv([
+        "write",
+        "next",
+        "--service",
+        "google",
+        "--model=gemini-2.5-flash",
+        "--api-key-env",
+        "GOOGLE_API_KEY",
+        "--api-format",
+        "chat",
+        "--no-stream",
+      ])).toEqual({
+        service: "google",
+        model: "gemini-2.5-flash",
+        apiKeyEnv: "GOOGLE_API_KEY",
+        apiFormat: "chat",
+        stream: false,
+      });
+    });
   });
 });

@@ -30,7 +30,7 @@ export const ShortProductionStateSchema = z.object({
   revisionRequest: z.string().optional(),
   reviewScope: z.string().optional(),
   delivery: z.object({
-    status:z.enum(['checks_passed','needs_revision','unverified']),inputHash:z.string(),observations:z.array(ObservationSchema),
+    status:z.enum(['checks_passed','needs_revision','unverified']),editorialStatus:z.enum(['draft','passed','needs_revision','unavailable']).optional(),inputHash:z.string(),observations:z.array(ObservationSchema),
     measurements:z.object({
       title:z.string(),chapterCount:z.number().int().nonnegative(),totalLength:z.number().int().nonnegative(),
       unit:z.enum(["non-whitespace-characters","words"]),openingHookLength:z.number().int().nonnegative(),

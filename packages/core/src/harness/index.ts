@@ -102,6 +102,8 @@ export {
   ContextSourceRegistry,
   compileContext,
   ProtectedContextOverflowError,
+  ContextByteOverflowError,
+  contextByteBudget,
   ContextCompilationRequiredError,
   type ContextProtection,
   type ContextFragment,
@@ -139,3 +141,8 @@ export { GoalStore, GoalPlanSchema, GoalReceiptSchema, GoalInputVersionSchema,
   type GoalPlan, type GoalNode, type GoalInputVersion, type GoalReceipt, type GoalSnapshot, type GoalClaim,
 } from "./goal-store.js";
 export { GoalRuntime, type GoalVerifier } from "./goal-runtime.js";
+export { buildProductionCapabilityRegistry } from "./production-registry.js";
+
+export { verifyArtifactRevision } from "./artifact-reader.js";
+
+export { createGoalSemanticVerifier, proposeGoalReplan } from "./goal-model.js";

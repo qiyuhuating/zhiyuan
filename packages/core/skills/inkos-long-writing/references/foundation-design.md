@@ -1,25 +1,11 @@
-# Long-form foundation design
+# Foundation as creative territory
 
-## Narrative engine
+Find the element that makes the author want to inhabit this story: a fascination, relationship, world, paradox, image, a kind of adventure, a difficult desire or a way of seeing. A foundation should offer enough particularity that later chapters can grow from it rather than inventing their world anew.
 
-Define a concrete thematic pressure, a central conflict produced by incompatible motives, and a visible foreground story causally driven by a deeper background story. Give opponents coherent interests rather than making them delivery devices for the protagonist.
+Explore possibilities beyond the first familiar premise. Consider how a different point of view, a strange governing idea, an unexpected relationship or a morally ambiguous desire might make the story distinctive. A luminous fairy tale, a cruel world, an absurd comedy and a tragic descent can each possess a rich inner life. Choose the moral and emotional horizon that suits the author, including the freedom to leave contradictions unresolved.
 
-Ground the world in a few unbreakable rules and a sensory texture that can enter scenes. The end direction should be observable: a final position, relationship, truth, cost, or action that later planning can work toward.
+Imagine the people before deciding the events. Consider how each person's history shapes what they notice, whom they trust, what embarrasses them, what they enjoy and how they act when no one is watching. A relationship with its own history often generates richer possibilities than a predetermined confrontation. Two equally generous people might differ in what they give, whom they hesitate to help or how they react to thanks. A person might be expansive with a sibling and guarded with a friend. Let such differences arise from individual history and taste, not a mandatory set of personality dimensions. A portrait can be a single revealing detail, a stable type, or an intricate inner life; the story determines its scale. Leave space for discovery, change and the possibility that a character never changes.
 
-## Volumes and promises
+Give the setting an ordinary existence. Institutions, traditions, geography, work, food, speech, local disagreements and history offer opportunities for encounters and consequences. Select a few aspects that make this world unmistakable and worth exploring. Established world rules and author-approved canon supply the ground on which imaginative discoveries can stand.
 
-Plan at volume scale. Each volume has a distinct dramatic purpose, emotional movement, observable end state, supporting results, and an irreversible change. Connect short-range arc promises to the full-book line, and give load-bearing mysteries or promises a plausible payoff region without scripting every chapter in advance.
-
-Translate user-requested proportions between story lines into visible distribution across volumes and short dramatic cycles. Do not satisfy a proportion by restating a percentage.
-
-## Characters
-
-Build characters from motive, constraint, history, relationship, contradiction, and cost. The protagonist arc needs a concrete starting condition, an internal and external destination, and an irreversible price. Supporting characters need independent reasons to cooperate, resist, misread, or leave.
-
-## Initial hooks
-
-Seed only facts and promises the story can carry. Distinguish dormant future seeds from hooks already active in prose. Dependencies and expected payoff regions should preserve causal order; only a small number of load-bearing hooks should govern the whole book.
-
-## Derivative works
-
-Treat supplied canon as authority. Canon-faithful work fills genuine gaps without changing established facts. AU work names a divergence and propagates its consequences consistently. Intentional OOC needs a visible cause while preserving recognizable voice. Pairing-led work advances the relationship through events rather than placing both characters in the same scene without change. In every mode, create new narrative space instead of replaying the source plot.
+A broad direction can express an emotional movement, an evolving relationship, a question that fascinates the author, possible turning points, or a destination. Think of the outline as a map of interesting terrain rather than a timetable. Leave room for the characters and prose to discover the route. Explicitly chosen outcomes remain part of the foundation; prospective outcomes remain suggestions.

@@ -49,7 +49,8 @@ it('revises only an opening, then applies an author-requested chapter reduction 
     const openingRevision=JSON.parse(await readFile(join(base,'final/short-story.json'),'utf8'));
     expect(openingRevision.chapters).toEqual(draft.chapters);
     expect(openingRevision.openingHook).not.toBe(draft.openingHook);
-    expect(first.delivery?.status).toBe('checks_passed');
+    expect(first.delivery).toMatchObject({status:'checks_passed',editorialStatus:'draft'});
+    expect(calls).not.toContain('submit_short_fiction_review');
     expect(createBuiltInWorkProfileRegistry().require('short-fiction').production.minChapterLengthRatio).toBeUndefined();
     stage='structure';
     await reviseShortFictionProduction({...options,revisionChapterNumbers:undefined,chapterCount:2,direction:'Remove the middle scene. Keep original scenes one and three unchanged.'});

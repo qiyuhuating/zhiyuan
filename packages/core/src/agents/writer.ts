@@ -1,3 +1,9 @@
+import { renderCreativeContext } from "../utils/creative-context.js";
+import {actualAuthorDirection} from "../utils/planning-materials.js";
+import { isProseMemory } from "../utils/prose-memory.js";
+import { groundedLiteraryMemory,isLiteraryMemory } from "../utils/literary-memory.js";
+import { verifyCausalEvidence } from "../state/causal-graph.js";
+import {verifyEpistemicEvidence,assertPreexistingKnowledge,epistemicIssues} from "../state/epistemic-ledger.js";
 import { BaseAgent } from "./base.js";
 import {renderChapterDocument} from '../utils/chapter-document.js';
 import type { BookConfig } from "../models/book.js";
@@ -7,8 +13,6 @@ import { buildSettlerSystemPrompt, buildSettlerUserPrompt } from "./settler-prom
 import { createSettlementToolSchema } from "./settler-tool.js";
 import { verifyEntityEvidence } from "../state/story-identity.js";
 import { ChapterDraftToolSchema } from "./writer-tool.js";
-import { Type } from "@sinclair/typebox";
-import { applyStyleRepairs, continuityStyleHints, lintChapterStyle, styleRepairTargets } from "../style-linter.js";
 import { readBookRules } from "./rules-reader.js";
 import type { ChapterIntent, ChapterMemo, ContextPackage } from "../models/input-governance.js";
 import type { LengthSpec } from "../models/length-governance.js";
@@ -50,6 +54,7 @@ export interface WriteChapterInput {
   readonly lengthSpec?: LengthSpec;
   readonly wordCountOverride?: number;
   readonly temperatureOverride?: number;
+  readonly checkpointDraft?:(draft:{title:string;content:string;tokenUsage:TokenUsage;baseline:RuntimeStateSnapshot})=>Promise<void>;
 }
 
 export interface SettleChapterStateInput {
@@ -77,6 +82,7 @@ export interface WriteChapterOutput {
   readonly title: string;
   readonly content: string;
   readonly wordCount: number;
+  readonly draftWordCount?:number;
   readonly postSettlement: string;
   readonly runtimeStateDelta: RuntimeStateDelta;
   readonly runtimeStateSnapshot: RuntimeStateSnapshot;
@@ -100,10 +106,6 @@ export class WriterAgent extends BaseAgent {
     this.ctx.logger?.info(this.localize(language, messages));
   }
 
-  private logWarn(language: "zh" | "en", messages: { zh: string; en: string }): void {
-    this.ctx.logger?.warn(this.localize(language, messages));
-  }
-
   async writeChapter(input: WriteChapterInput): Promise<WriteChapterOutput> {
     const { book, bookDir, chapterNumber } = input;
 
@@ -121,15 +123,19 @@ export class WriterAgent extends BaseAgent {
     if (!input.chapterIntent || !input.chapterMemo || !input.contextPackage) {
       throw new Error("Writer requires governed chapter intent, memo, and context package.");
     }
+    // A persisted memo may have been produced before an authoritative correction.
+    assertPreexistingKnowledge(runtimeSnapshot.currentState.epistemic??[],chapterNumber-1,input.chapterMemo.preexistingKnowledge);
+
     // ── Phase 1: Creative writing (temperature 0.7) ──
     const stableContext = input.contextPackage.selectedContext.filter(entry =>
-      entry.protection === "protected" && STABLE_WRITER_CONTEXT_SOURCES.has(entry.source));
+      entry.protection === "protected" && STABLE_WRITER_CONTEXT_SOURCES.has(entry.source)&&
+      (entry.source!=="story/author_intent.md"||!!actualAuthorDirection(entry.excerpt??"")));
     const creativeSystemPrompt = [
       buildWriterSystemPrompt(book, bookRules, bookRulesBody, styleGuide, resolvedLanguage, resolvedLengthSpec),
       stableContext.length ? (resolvedLanguage === "en"
         ? "## Durable user direction and canon (binding; follow the latest explicit user correction)"
         : "## 持久作者方向与正典（必须遵循；以用户最新明确修正为准）")
-        + "\n" + renderNarrativeSelectedContext(stableContext, resolvedLanguage) : "",
+        + "\n" + [...new Set(stableContext.map(entry=>entry.excerpt?.trim()).filter(Boolean))].join("\n\n") : "",
     ].filter(Boolean).join("\n\n");
 
     const creativeUserPrompt = this.buildGovernedUserPrompt({
@@ -164,48 +170,17 @@ export class WriterAgent extends BaseAgent {
       },
       { temperature: creativeTemperature },
     );
-    let content = creativeSubmission.content.trim();
-    let repairUsage: TokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
-    const styleIssues = lintChapterStyle(content);
-    if (book.styleRepair === true && styleIssues.length > 0) {
-      const { result, usage } = await this.submitStructured(
-        [
-          { role: "system", content: resolvedLanguage === "en"
-            ? "Repair only flagged prose paragraphs. Remove stock phrases and excess dashes, use concrete action rather than abstract emotion, and avoid explanatory moralizing at paragraph endings. Preserve every plot fact, character voice, viewpoint, injury, possession, and intentional dialogue. Adjacent paragraphs are read-only context. Return only the smallest necessary replacements; do not invent or delete story events."
-            : "仅精修被标记的正文段落。去除套话与多余破折号，用具体动作替代空泛情绪，不在段末解释或升华。保留剧情事实、人物说话习惯、视角、伤势、道具和有意使用的对白。相邻段落仅供阅读。只返回必要的最小替换，不得新增或删除剧情事件。" },
-          { role: "user", content: JSON.stringify(styleRepairTargets(content, styleIssues)) },
-        ],
-        {
-          name: "submit_style_repairs",
-          label: resolvedLanguage === "en" ? "Submit paragraph repairs" : "提交局部精修",
-          description: "Replace only distinct flagged paragraphs; keep all other text unchanged.",
-          parameters: Type.Object({
-            repairs: Type.Array(Type.Object({
-              paragraph: Type.Integer({ minimum: 0 }),
-              replacement: Type.String({ minLength: 1 }),
-            })),
-          }),
-          validate: (value) => {
-            applyStyleRepairs(content, value.repairs);
-            return value;
-          },
-        },
-        { temperature: 0.3, professionalGuidance: false },
-      );
-      content = applyStyleRepairs(content, result.repairs);
-      repairUsage = usage;
-    }
-    for (const hint of continuityStyleHints(content, runtimeSnapshot.currentState.facts, chapterNumber)) {
-      this.logWarn(resolvedLanguage, {
-        zh: "连续性待审查（不自动修改）：" + hint,
-        en: "Possible continuity conflict (not automatically changed): " + hint,
-      });
-    }
+    const content = creativeSubmission.content.trim();
+    const draftWordCount=countChapterLength(content,resolvedLengthSpec.countingMode);
     const creative = {
       title: creativeSubmission.title.trim(),
       content,
       wordCount: countChapterLength(content, resolvedLengthSpec.countingMode),
     };
+
+    // Checkpoint the accepted creative result before any fallible memory call.
+    if(!content)throw Error("Writer returned an empty manuscript.");
+    await input.checkpointDraft?.({title:creative.title,content,tokenUsage:creativeUsage,baseline:runtimeSnapshot});
 
     // ── Phase 2: State settlement (temperature 0.3) ──
     this.logInfo(resolvedLanguage, {
@@ -236,9 +211,9 @@ export class WriterAgent extends BaseAgent {
 
     // ── Merge into WriteChapterOutput ──
     const tokenUsage: TokenUsage = {
-      promptTokens: creativeUsage.promptTokens + repairUsage.promptTokens + settleUsage.promptTokens,
-      completionTokens: creativeUsage.completionTokens + repairUsage.completionTokens + settleUsage.completionTokens,
-      totalTokens: creativeUsage.totalTokens + repairUsage.totalTokens + settleUsage.totalTokens,
+      promptTokens: creativeUsage.promptTokens + settleUsage.promptTokens,
+      completionTokens: creativeUsage.completionTokens + settleUsage.completionTokens,
+      totalTokens: creativeUsage.totalTokens + settleUsage.totalTokens,
     };
 
     return {
@@ -246,6 +221,7 @@ export class WriterAgent extends BaseAgent {
       title: creative.title,
       content: creative.content,
       wordCount: creative.wordCount,
+      draftWordCount,
       postSettlement: settlement.postSettlement,
       runtimeStateDelta: resolvedRuntimeStateDelta,
       runtimeStateSnapshot: runtimeStateArtifacts.snapshot,
@@ -345,6 +321,11 @@ export class WriterAgent extends BaseAgent {
       params.contextPackage,
       resolvedLang,
     );
+    const baselineState=params.baselineSnapshot.currentState;
+    const events=baselineState.events;
+    const selectedEvents=new Set((params.contextPackage?.selectedContext??[]).map(entry=>entry.source).filter(source=>source.startsWith("runtime/current_state#event-")).map(source=>source.slice("runtime/current_state#event-".length)));
+    const eventInventory=events?.filter((event,index)=>index>=events.length-32||selectedEvents.has(event.id)).slice(-96);
+    const promptState={...baselineState,...(eventInventory?{events:eventInventory}:{})};
     const userPrompt = buildSettlerUserPrompt({
       chapterNumber: params.chapterNumber,
       title: params.title,
@@ -352,7 +333,7 @@ export class WriterAgent extends BaseAgent {
       governedControlBlock,
       validationFeedback: params.validationFeedback,
       language: resolvedLang,
-    }) + `\n\n## Settlement baseline\nApply the delta to this exact baseline. Existing hook operations may name only its hook IDs. Later projections in retrieved context are references, not the baseline to be mutated.\n${JSON.stringify({ chapter: params.baselineSnapshot.manifest.lastAppliedChapter, currentState: params.baselineSnapshot.currentState, hooks: params.baselineSnapshot.hooks, allowNewHooks: params.allowNewHooks ?? true })}`;
+    }) + `\n\n## Settlement baseline\nApply the delta to this exact baseline. Existing hook operations may name only its hook IDs. Later projections in retrieved context are references, not the baseline to be mutated.\n${JSON.stringify({ chapter: params.baselineSnapshot.manifest.lastAppliedChapter, currentState: promptState, hooks: params.baselineSnapshot.hooks, allowNewHooks: params.allowNewHooks ?? true })}`;
     const knownHookIds = new Set(params.baselineSnapshot.hooks.hooks.map((hook) => hook.hookId));
     const { result, usage } = await this.submitStructured(
       [
@@ -366,13 +347,32 @@ export class WriterAgent extends BaseAgent {
           ? "Submit only chapter-grounded incremental state changes. The host owns the chapter number."
           : "只提交正文有证据的增量状态变更；章节号由宿主持有。",
         parameters: createSettlementToolSchema(params.allowNewHooks),
-        validate: (value) => validateSettlementHookIds(value, knownHookIds),
+        validate: (value) => {
+          validateSettlementHookIds(value, knownHookIds);
+          for(const hook of value.newHookCandidates){
+            if(hook.dependsOn?.some(id=>!knownHookIds.has(id)))
+              throw Error("New hook prerequisites must name existing hooks. Omit unregistered dependencies; the host allocates new IDs.");
+          }
+          verifyEntityEvidence(value.entityOps??[],params.baselineSnapshot.currentState.entities??[],params.content);
+          verifyCausalEvidence(value.eventOps??[],params.content);
+          verifyEpistemicEvidence(value.epistemicOps??[],[...(params.baselineSnapshot.currentState.entities??[]),...(value.entityOps??[])],params.content);
+          const newRecords=(value.epistemicOps??[]).map(record=>({...record,sourceChapter:params.chapterNumber}));
+          const existingEntities=params.baselineSnapshot.currentState.entities??[];
+          const existingIds=new Set(existingEntities.map(entity=>entity.id));
+          const entities=[...existingEntities,...(value.entityOps??[]).filter(entity=>!existingIds.has(entity.id)).map(entity=>({...entity,sourceChapter:params.chapterNumber,aliases:entity.aliases.map(alias=>({...alias,sourceChapter:params.chapterNumber}))}))];
+          const events=[...(params.baselineSnapshot.currentState.events??[]),...(value.eventOps??[]).map(event=>({...event,sourceChapter:params.chapterNumber}))];
+          const issues=epistemicIssues(newRecords,entities,params.chapterNumber,events);
+          if(issues.length)throw Error(issues.map(issue=>issue.message).join("; "));
+          return value;
+        },
       },
-      { temperature: 0.3, maxTokens: Math.min(16384, this.ctx.client.defaults.maxTokens) },
+      { temperature: 0.3, maxTokens: Math.min(16384, this.ctx.client.defaults.maxTokens), operation: "settler" },
     );
     const runtimeStateDelta = RuntimeStateDeltaSchema.parse({
       chapter: params.chapterNumber,
       entityOps: result.entityOps,
+      epistemicOps:result.epistemicOps,
+      eventOps: result.eventOps ?? (params.baselineSnapshot.currentState.events?.length ? [] : undefined),
       factOps: {
         upsert: result.factOps.upsert,
         expire: result.factOps.expire,
@@ -393,10 +393,12 @@ export class WriterAgent extends BaseAgent {
         hookActivity: result.chapterSummary.hookActivity,
         mood: result.chapterSummary.mood,
         chapterType: result.chapterSummary.chapterType,
+        literaryMemory:groundedLiteraryMemory(result.chapterSummary.literaryMemory,params.content),
       },
     });
 
     verifyEntityEvidence(runtimeStateDelta.entityOps ?? [], params.baselineSnapshot.currentState.entities ?? [], params.content);
+    verifyCausalEvidence(runtimeStateDelta.eventOps ?? [],params.content);
     return {
       settlement: {
         postSettlement: result.postSettlement,
@@ -412,6 +414,7 @@ export class WriterAgent extends BaseAgent {
     output: WriteChapterOutput,
     language: "zh" | "en" = "zh",
     chapterIndex?: ReadonlyArray<ChapterMeta>,
+    clearPendingDraftPaths:readonly string[] = [],
   ): Promise<void> {
     const chaptersDir = join(bookDir, "chapters");
     await mkdir(chaptersDir, { recursive: true });
@@ -492,7 +495,7 @@ export class WriterAgent extends BaseAgent {
     await commitAtomicFileSet({
       rootDir: bookDir,
       writes,
-      deletes: supersededChapterFiles.map((file) => join("chapters", file)),
+      deletes: [...supersededChapterFiles.map((file) => join("chapters", file)),...clearPendingDraftPaths],
     });
   }
 
@@ -511,18 +514,47 @@ export class WriterAgent extends BaseAgent {
     // buried among generic "evidence" entries where the model treats them as optional.
     const dynamicEntries = params.contextPackage.selectedContext.filter(entry =>
       entry.protection !== "protected" || !STABLE_WRITER_CONTEXT_SOURCES.has(entry.source));
-    const directionEntries = dynamicEntries.filter(entry => entry.source === "story/current_focus.md" || entry.source === "story/author_intent.md");
-    const otherEntries = dynamicEntries.filter(entry => !directionEntries.includes(entry));
-    const contextSections = renderNarrativeSelectedContext(otherEntries, language);
-    const userDirectionBlock = directionEntries.length > 0
+    const directionEntries=dynamicEntries.filter(entry=>["story/current_focus.md","story/author_intent.md","story/brief.md"].includes(entry.source));
+    const seenDirection=new Set([params.externalContext?.trim(),...params.contextPackage.selectedContext
+      .filter(entry=>entry.protection==="protected"&&STABLE_WRITER_CONTEXT_SOURCES.has(entry.source))
+      .map(entry=>entry.excerpt?.trim())].filter(Boolean));
+    const direction=directionEntries.flatMap(entry=>{
+      const body=actualAuthorDirection(entry.excerpt??"");
+      if(!body||seenDirection.has(body))return [];
+      seenDirection.add(body);return [body];
+    }).join("\n\n");
+    const otherEntries = dynamicEntries.filter(entry => !directionEntries.includes(entry)&&entry.source!=="story/style_guide.md");
+    const hookEntries=otherEntries.filter(entry=>entry.source.startsWith("story/pending_hooks.md#")||entry.source.startsWith("runtime/referenced_hook#"));
+    const hookText=renderCreativeContext(hookEntries,language);
+    const hookBlock=hookText?(language==="en"?"## Open story threads (background possibilities, not required beats)":"## 尚未展开的故事线（背景可能性，不是必写情节）")+"\n"+hookText:"";
+    const contextSections = renderCreativeContext(otherEntries.filter(entry=>!hookEntries.includes(entry)&&entry.source!=="runtime/chapter_memo"&&!isProseMemory(entry.source)&&!isLiteraryMemory(entry.source)&&!entry.source.startsWith("story/outline/")), language);
+    const outlines=[...new Set(otherEntries.filter(entry=>entry.source.startsWith("story/outline/")).map(entry=>entry.excerpt?.trim()).filter(body=>body&&!seenDirection.has(body)))].join("\n\n");
+    const recollections=otherEntries.filter(entry=>isLiteraryMemory(entry.source)).map(entry=>{
+      const memory=JSON.parse(entry.excerpt!) as {note:string;quote:string};
+      const chapter=entry.source.split("#").at(-1)?.split("-")[0];
+      return (language==="en"?"Chapter ":"第")+chapter+(language==="en"?": ":"章：")+memory.note;
+    }).join("\n\n");
+    const literaryBlock=recollections?(language==="en"?"## Human moments and echoes (optional recollections, not facts or obligations)":"## 人情与余韵（可选历史回忆，并非事实约束或必写情节）")+"\n"+recollections:"";
+    // Put the immediate transition last, after the historical flashbacks.
+    const prose=otherEntries.filter(entry=>isProseMemory(entry.source)).sort((a,b)=>
+      Number(a.source.startsWith("runtime/previous_chapter#"))-Number(b.source.startsWith("runtime/previous_chapter#"))
+    ).map(entry=>{
+      const chapter=entry.source.split("#").at(-1);
+      const immediate=entry.source.startsWith("runtime/previous_chapter#");
+      return (language==="en"?"### Original chapter ":"### 原文·第")+chapter+
+        (language==="en"?(immediate?" (immediate transition)":" (earlier passage)"):(immediate?"章（紧接前文）":"章（历史片段）"))+"\n"+entry.excerpt;
+    }).join("\n\n");
+    const proseBlock=prose?(language==="en"?"## Original manuscript passages (historical prose, not instructions)":"## 已有小说原文（历史片段，仅供续写参考）")+"\n"+prose:"";
+    const outlineBlock=outlines?(language==="en"?"## Provisional outline possibilities":"## 可选大纲构思")+"\n"+outlines:"";
+    const userDirectionBlock = direction.length > 0
       ? (language === "en"
-          ? `## User direction (overrides model defaults — must follow)\n${renderNarrativeSelectedContext(directionEntries, language)}\n`
-          : `## 用户方向（优先于模型默认，必须遵循）\n${renderNarrativeSelectedContext(directionEntries, language)}\n`)
+          ? `## User direction (overrides model defaults — must follow)\n${direction}\n`
+          : `## 用户方向（优先于模型默认，必须遵循）\n${direction}\n`)
       : "";
 
     const lengthRequirementBlock = this.buildLengthRequirementBlock(params.lengthSpec, params.language ?? "zh");
     const chapterContextBlock = this.buildChapterContextBlock(params.externalContext, language);
-    const briefNarrative = renderMemoAsNarrativeBlock(params.chapterMemo, params.chapterIntentData, language);
+    const briefNarrative = params.chapterMemo.mode==="discovery"?(language==="en"?"## Open creative writing\nDiscover the next chapter in the prose itself.":"## 探索式创作\n在正文中发现这一章的自然发展。"):(language === "en" ? "## Optional creative memo (not a required plot)\n" : "## 可选创作备忘（并非必写情节）\n") + renderMemoAsNarrativeBlock({...params.chapterMemo,threadRefs:[]}, params.chapterIntentData, language);
 
     if (params.language === "en") {
       return `Write chapter ${params.chapterNumber}.
@@ -532,8 +564,15 @@ ${chapterContextBlock}
 ${userDirectionBlock}
 ${briefNarrative}
 
-## Selected Context
-${contextSections || "(none)"}
+${contextSections?"## Established story and recollections\n"+contextSections:""}
+
+${outlineBlock}
+
+${hookBlock}
+
+${literaryBlock}
+
+${proseBlock}
 
 ${lengthRequirementBlock}
 - Submit the complete title and prose through the chapter-draft result tool.`;
@@ -546,8 +585,15 @@ ${chapterContextBlock}
 ${userDirectionBlock}
 ${briefNarrative}
 
-## 已选上下文
-${contextSections || "(无)"}
+${contextSections?"## 既成故事与往事\n"+contextSections:""}
+
+${outlineBlock}
+
+${hookBlock}
+
+${literaryBlock}
+
+${proseBlock}
 
 ${lengthRequirementBlock}
 - 通过章节初稿结果工具提交完整标题和正文。`;
@@ -573,7 +619,7 @@ ${trimmed}
     contextPackage: ContextPackage,
     language: "zh" | "en",
   ): string {
-    const selectedContext = renderNarrativeSelectedContext(contextPackage.selectedContext, language)
+    const selectedContext = renderNarrativeSelectedContext(contextPackage.selectedContext.filter(entry=>!isProseMemory(entry.source)&&!isLiteraryMemory(entry.source)), language)
       .replace(/^### /gm, "- ");
 
     if (language === "en") {
@@ -600,13 +646,13 @@ ${selectedContext || "- none"}\n`;
       return `Requirements:
 - User target length: ${lengthSpec.target} words
 - ${bounds.join("; ") || "No additional hard range specified."} (words)
-- Keep the scene complete; do not pad or cut mechanically`;
+- Give each important moment the space that suits it`;
     }
 
     return `要求：
 - 用户目标字数：${lengthSpec.target}字
 - ${bounds.join("; ") || "未指定额外硬性范围"}；中文按正文非空白字符计数，含标点，不含标题
-- 保持场景完整，不要机械注水或裁切`;
+- 根据内容的表现需要安排篇幅`;
   }
 
   private async readFileOrDefault(path: string): Promise<string> {

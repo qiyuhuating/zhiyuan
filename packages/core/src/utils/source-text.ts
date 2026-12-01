@@ -1,3 +1,15 @@
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+type NativeMeasurement = {lineCount:number;hanCharacters:number;nonWhitespaceCharacters:number;englishWords:number};
+const addonPath=fileURLToPath(new URL("../../native/text-scan-"+process.platform+"-"+process.arch+"-unicode"+process.versions.unicode+".node",import.meta.url));
+// Native builds are optional. If a matching build is present but broken, fail
+// visibly rather than silently accepting a potentially incompatible measurement.
+const nativeScan=existsSync(addonPath)
+  ? (createRequire(import.meta.url)(addonPath) as {scanOptimized:(bytes:Buffer)=>NativeMeasurement}).scanOptimized
+  : undefined;
+
 /** Physical source lines, retaining their exact terminators for scoped edits. */
 export function splitSourceLines(source: string): string[] {
   return source.match(/[^\n]*\n|[^\n]+$/g) ?? [];
@@ -42,6 +54,14 @@ export function changedSourceRegion(before: string, after: string, maxCharsPerSi
 
 /** Measurements describe the full supplied source, including headings and markup. */
 export function measureSourceText(source: string) {
+  if(nativeScan && source.length>=128*1024 && source.length<=64*1024*1024) {
+    const {lineCount,hanCharacters,nonWhitespaceCharacters,englishWords}=nativeScan(Buffer.from(source,"utf8"));
+    return {scope:"full_artifact" as const,lineCount,hanCharacters,nonWhitespaceCharacters,englishWords};
+  }
+  return measureSourceTextJS(source);
+}
+
+export function measureSourceTextJS(source: string) {
   return {
     scope: "full_artifact" as const,
     lineCount: splitSourceLines(source).length,

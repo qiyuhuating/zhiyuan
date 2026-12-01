@@ -6,6 +6,8 @@ import {
   buildRuntimeStateArtifacts,
   createInitialRuntimeState,
   loadRuntimeStateSnapshot,
+  loadRuntimeStateSnapshotForContext,
+  isReadOnlyContextSnapshot,
   saveRuntimeStateSnapshot,
 } from "../state/runtime-state-store.js";
 
@@ -70,6 +72,25 @@ describe("runtime state mini-flow", () => {
       summaries: [1],
       projectionHasFact: true,
     });
+  });
+
+  it("reuses only immutable context sources and invalidates them on canonical edits", async () => {
+    const bookDir=await tempBook();
+    await createInitialRuntimeState({bookDir,language:"zh"});
+    const first=await loadRuntimeStateSnapshotForContext(bookDir);
+    const second=await loadRuntimeStateSnapshotForContext(bookDir);
+    expect(isReadOnlyContextSnapshot(first)).toBe(true);
+    expect(second.chapterSummaries).toBe(first.chapterSummaries);
+    expect(Object.isFrozen(first.chapterSummaries.rows)).toBe(true);
+    const mutable=await loadRuntimeStateSnapshot(bookDir);
+    expect(isReadOnlyContextSnapshot(mutable)).toBe(false);
+    expect(Object.isFrozen(mutable.chapterSummaries.rows)).toBe(false);
+    const row={chapter:1,title:"新线索",characters:"",events:"朱红玉佩",stateChanges:"",hookActivity:"",mood:"",chapterType:""};
+    await writeFile(join(bookDir,"story","state","chapter_summaries.json"),JSON.stringify({rows:[row]}));
+    const changed=await loadRuntimeStateSnapshotForContext(bookDir);
+    expect(changed.chapterSummaries).not.toBe(first.chapterSummaries);
+    expect(changed.chapterSummaries.rows).toEqual([row]);
+    expect(first.chapterSummaries.rows).toEqual([]);
   });
 
   it("fails loudly when a canonical state artifact is corrupt", async () => {

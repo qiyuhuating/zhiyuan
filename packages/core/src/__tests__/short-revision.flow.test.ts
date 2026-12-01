@@ -2,8 +2,8 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { afterEach, expect, it, vi } from "vitest";
-import { ShortFictionOutlineAgent, ShortFictionWriterAgent, ShortFictionDraftReviewerAgent, ShortFictionPackagingAgent, renderShortFictionDraftMarkdown } from "../agents/short-fiction.js";
+import { afterEach, expect, it, vi, describe } from "vitest";
+import { ShortFictionOutlineAgent, ShortFictionWriterAgent, ShortFictionDraftReviewerAgent, ShortFictionPackagingAgent, renderShortFictionDraftMarkdown, findIncompleteShortFictionChapters, validateShortFictionDraftForFinal, ShortFictionBatchDraftSchema } from "../agents/short-fiction.js";
 import { createInspectWorkTool, createShortFictionReviseTool } from "../agent/agent-tools.js";
 import { runShortFictionProduction, runShortFictionStage, reviseShortFictionProduction } from "../pipeline/short-fiction-runner.js";
 import { createInitialWorkManifestWrite, syncWorkSourceArtifacts } from "../harness/source-sync.js";
@@ -72,6 +72,9 @@ it("defers the cover when packaging fails and resumes it from the completed visu
       coverEndpoint:`http://127.0.0.1:${(server.address() as {port:number}).port}/v1/images/generations`,coverApiKeyEnv:"INKOS_TEST_COVER_KEY",coverModel:"image-fixture",
       runtimes:{planner:runtime,writer:runtime,draftReview:runtime,package:runtime}};
     const first=await runShortFictionProduction(options);
+    expect(ShortFictionDraftReviewerAgent.prototype.reviewDraft).not.toHaveBeenCalled();
+    expect(first.stageResults?.review).toBeUndefined();
+    expect(first.delivery).toMatchObject({status:"checks_passed",editorialStatus:"draft"});
     expect(first.observations).toEqual(expect.arrayContaining([expect.objectContaining({code:"SHORT_COVER_PACKAGE_REQUIRED",assessment:"unavailable"})]));
     expect(requests).toEqual([]);
     await expect(readFile(join(root,"works/night-light/source/final/sales-package.json"))).rejects.toMatchObject({code:"ENOENT"});
@@ -79,6 +82,7 @@ it("defers the cover when packaging fails and resumes it from the completed visu
     const staged=await syncWorkSourceArtifacts({projectRoot:root,workId:"night-light",accept:false,writes:[{relativePath:"works/night-light/source/notes.md",content:"An unrelated candidate."}]});
     const notes=staged.artifacts.find(a=>a.revisions.some(r=>r.path==="source/notes.md"))!;
     const second=await runShortFictionProduction({...options,retryStages:["package","cover"]});
+    expect(ShortFictionDraftReviewerAgent.prototype.reviewDraft).not.toHaveBeenCalled();
     expect(second.coverError).toBeUndefined();
     expect(requests).toHaveLength(1);
     expect(requests[0]!.prompt).toContain(sales.coverPrompt);
@@ -222,7 +226,7 @@ it.each(["resume", "restart", "finalize"] as const)("%s preserves revision owner
       throw Object.assign(new Error("model interrupted"),{code:"MODEL_STREAM_IDLE"});
     })
     .mockImplementationOnce(async(input)=>{
-      expect(input).toMatchObject({direction:mode!=="restart"?"Resolve the review":"Resolve the newly reviewed issue",review:mode!=="restart"?"":"A later review",chapterNumbers:[1,2],charsPerChapter:40,maxChapterLength:60});
+      expect(input).toMatchObject({direction:mode!=="restart"?"Resolve the review":"Resolve the newly reviewed issue",review:"",chapterNumbers:[1,2],charsPerChapter:40,maxChapterLength:60});
       if(mode!=="restart") {
         expect(input.resume?.completed).toEqual([1]);
         expect(input.resume?.draft.chapters[0]).toEqual(changed.chapters[0]);
@@ -260,7 +264,7 @@ it.each(["resume", "restart", "finalize"] as const)("%s preserves revision owner
   // A newer review must not silently change the saved job's original inputs.
   await commitAtomicFileSet({rootDir:root,writes:[{relativePath:"works/short/source/reviews/draft-v001.md",content:"A later review"}]});
   if(mode==="finalize") {
-    vi.mocked(ShortFictionDraftReviewerAgent.prototype.reviewDraft).mockImplementationOnce(async()=>{
+    pack.mockImplementationOnce(async()=>{
       controller.abort();
       throw controller.signal.reason;
     });
@@ -280,6 +284,7 @@ it.each(["resume", "restart", "finalize"] as const)("%s preserves revision owner
   expect(result.status).toBe("success");
   expect((result.data as {kind:string}).kind).toBe("short_fiction_revised");
   expect(actionObservation(result).facts.revisionChanges).toEqual({chapterNumbers:[1,2],openingChanged:false,titleChanged:false,outlineChanged:true});
+  expect(ShortFictionDraftReviewerAgent.prototype.reviewDraft).not.toHaveBeenCalled();
   expect(pack.mock.calls[0]?.[0].draft.chapters).toEqual(changed.chapters);
   const after=await loadWorkManifest(root,"short");
   const artifact=after.artifacts.find(a=>a.id===original.id)!;
@@ -289,4 +294,41 @@ it.each(["resume", "restart", "finalize"] as const)("%s preserves revision owner
   expect(`sha256:${createHash("sha256").update(bytes).digest("hex")}`).toBe(artifact.revisions.find(r=>r.id===artifact.currentRevisionId)?.checksum);
   expect(`sha256:${createHash("sha256").update(await readFile(join(root,"works/short",previous.snapshotPath!))).digest("hex")}`).toBe(previous.checksum);
   expect(result.artifacts.some(a=>a.path==="source/final/sales-package.json")).toBe(true);
+});
+
+describe('short-fiction-partial',()=>{
+describe("short-fiction partial persistence", () => {
+  it("rejects near-empty chapters using actual native length and exposes the chapters to resume", () => {
+    const draft = {storyTitle:"Draft",rawContent:"",chapters:[
+      {number:1,title:"One",content:"One short line.",charCount:1000},
+      {number:2,title:"Two",content:Array(60).fill("word").join(" "),charCount:1},
+    ]};
+    const minimum = {minChapterLength:50,language:"en" as const};
+    expect(findIncompleteShortFictionChapters(draft, minimum)).toEqual([1]);
+    expect(() => validateShortFictionDraftForFinal(draft, {expectedChapters:2,...minimum}))
+      .toThrowError(expect.objectContaining({code:"SHORT_CHAPTER_INCOMPLETE",chapters:[1]}));
+    const completed = {...draft,chapters:draft.chapters.map((chapter)=>({...chapter,content:Array(60).fill("word").join(" ")}))};
+    expect(findIncompleteShortFictionChapters(completed,minimum)).toEqual([]);
+    expect(()=>validateShortFictionDraftForFinal(completed,{expectedChapters:2,...minimum})).not.toThrow();
+    const corrupted = {...completed,chapters:completed.chapters.map(chapter=>chapter.number===2?{...chapter,content:chapter.content+"\uFFFD"}:chapter)};
+    expect(findIncompleteShortFictionChapters(corrupted,minimum)).toEqual([2]);
+    expect(()=>validateShortFictionDraftForFinal(corrupted,{expectedChapters:2,...minimum}))
+      .toThrowError(expect.objectContaining({code:"SHORT_CHAPTER_TEXT_CORRUPTED",chapters:[2]}));
+  });
+  it("renders completed batches while later chapters are still pending", () => {
+    const persisted = ShortFictionBatchDraftSchema.parse({
+      storyTitle: "失物招领处",
+      chapters: [
+        { number: 1, title: "旧钥匙", content: "第一章正文", charCount: 5 },
+        { number: 2, title: "", content: "", charCount: 0 },
+      ],
+      rawContent: "",
+    });
+    expect(findIncompleteShortFictionChapters(persisted)).toEqual([2]);
+    const markdown = renderShortFictionDraftMarkdown(persisted);
+
+    expect(markdown).toContain("第1章 旧钥匙");
+    expect(markdown).not.toContain("第2章");
+  });
+});
 });

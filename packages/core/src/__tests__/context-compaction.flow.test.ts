@@ -2,17 +2,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  ContextSourceRegistry,
-  ProtectedContextOverflowError,
-  compileContext,
-  createBuiltInWorkProfileRegistry,
-  createHarnessContextTransform,
-  createWorkManifest,
-  loadWorkManifest,
-  saveWorkManifest,
-  type ContextFragment,
-} from "../harness/index.js";
+import { ContextSourceRegistry, ProtectedContextOverflowError, compileContext, createBuiltInWorkProfileRegistry, createHarnessContextTransform, createWorkManifest, loadWorkManifest, saveWorkManifest, type ContextFragment } from "../harness/index.js";
+import { ContextByteOverflowError } from "../harness/context-compiler.js";
+import { estimateTextTokens } from "../llm/provider.js";
+import { prefixByEstimatedTokens } from "../llm/semantic-input.js";
 
 describe("context assembly mini-flow", () => {
   it('retains exact progress and recent failures without recompacting the same completed history',async()=>{
@@ -225,4 +218,61 @@ describe("context assembly mini-flow", () => {
     expect(history).toBe("");
     expect(uncompressed.at(-1)).toEqual(smallResult);
   });
+});
+
+describe('context-byte-budget',()=>{
+const profile = createBuiltInWorkProfileRegistry().require("workspace-default");
+const request = { projectRoot: "/tmp", work: null, profile, actionId: "draft", intent: "continue" };
+const recipe = { id: "test", sourceIds: ["fixture"] };
+function registry(fragments: ContextFragment[]) {
+  const sources = new ContextSourceRegistry();
+  sources.register({ id: "fixture", load: async () => fragments });
+  return sources;
+}
+const canon: ContextFragment = { id: "canon", source: "canon", protection: "protected", priority: 100, content: "事实不可更改" };
+const history: ContextFragment = { id: "history", source: "history", protection: "compressible", priority: 1, content: "😀".repeat(100) };
+describe("independent context byte budget", () => {
+  it("compacts byte-heavy text even if it fits the token budget", async () => {
+    const result = await compileContext({ recipe, request, sources: registry([canon, history]), budgetTokens: 1000, budgetBytes: 160,
+      compiler: async ({ maxBytes, fragments }) => {
+        expect(maxBytes).toBeLessThan(160);
+        expect(fragments.map(f => f.id)).toEqual(["history"]);
+        return { content: "Earlier event.", sourceIds: ["history"] };
+      } });
+    expect(result.trace.compressionTriggered).toBe(true);
+    expect(result.markdown).toContain(canon.content);
+    expect(result.trace.finalBytes).toBe(Buffer.byteLength(result.markdown));
+    expect(result.trace.finalBytes).toBeLessThanOrEqual(160);
+  });
+  it("rejects protected overflow and oversized compaction results", async () => {
+    await expect(compileContext({recipe, request, sources: registry([canon]), budgetTokens: 1000, budgetBytes: 8})).rejects.toBeInstanceOf(ContextByteOverflowError);
+    await expect(compileContext({recipe, request, sources: registry([canon, history]), budgetTokens: 1000, budgetBytes: 160,
+      compiler: async () => ({content: history.content, sourceIds: ["history"]})})).rejects.toBeInstanceOf(ContextByteOverflowError);
+  });
+  it("enforces the independent byte limit on actual agent message frames", async () => {
+    const transform = createHarnessContextTransform({ projectRoot: "/tmp", work: null, profile, budgetTokens: 1000, budgetBytes: 128 });
+    await expect(transform([{role:"user",content:"😀".repeat(100),timestamp:1}])).rejects.toBeInstanceOf(ContextByteOverflowError);
+    const messages = await transform([{role:"user",content:"continue",timestamp:1}]);
+    expect(messages).toHaveLength(1);
+  });
+});
+});
+
+describe('token-prefix',()=>{
+describe("estimated-token prefix", () => {
+  it("matches the old longest-prefix algorithm without splitting surrogate pairs", () => {
+    for (const text of ["", "abc", "冷库账页签收单", "中文 a😀𠀀 é", "\ud800x\udc00"]) {
+      const points = Array.from(text);
+      for (let budget = 0; budget <= 12; budget++) {
+        let expected = "";
+        for (let i = 1; i <= points.length; i++) {
+          const candidate = points.slice(0, i).join("");
+          if (estimateTextTokens(candidate) > budget) break;
+          expected = candidate;
+        }
+        expect(prefixByEstimatedTokens(text, budget)).toBe(expected);
+      }
+    }
+  });
+});
 });

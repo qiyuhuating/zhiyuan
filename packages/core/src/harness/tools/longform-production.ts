@@ -11,6 +11,7 @@ import { runAsWorkflowTrajectory } from "../../llm/agent-trajectory.js";
 import {StateManager} from "../../state/manager.js";
 import type {WorkManifest} from "../contracts.js";
 import type {BookConfig} from "../../models/book.js";
+import {DisclosureExpectationToolSchema} from "../../agents/blind-reader.js";
 
 interface LongformToolOptions {
   readonly activeWork?: {readonly work:WorkManifest;readonly projectRoot:string};
@@ -44,11 +45,15 @@ const WriteChaptersParams = Type.Object({
   startChapterNumber: Type.Integer({ minimum: 1, description: "First chapter in the requested writing range. Use the author's target, or inspect current progress for a request to continue. Existing chapters require revision, not another append." }),
   chapterCount: Type.Optional(Type.Integer({ minimum: 1 })),
   chapterWordCount: Type.Optional(Type.Integer({ minimum: 1 })),
+  planningMode:Type.Optional(Type.Union([Type.Literal("discovery"),Type.Literal("memo")],{description:"Choose discovery for open creative writing or continuation; the writer discovers the chapter directly. Choose memo when the author requests explicit chapter planning."})),
 });
 
 const ReviewChapterParams = Type.Object({
+  blindRead:Type.Optional(Type.Boolean({description:"When explicitly requested, reconstruct reader-visible motives, knowledge and suspense from prose alone. Read-only; does not set editorial status or modify text."})),
+  disclosureExpectations:Type.Optional(Type.Array(DisclosureExpectationToolSchema,{maxItems:16,description:"Only actual author-provided disclosure intentions for an explicitly requested blind-read comparison. They are withheld from the blind reader, then compared in a separate operation. Do not invent author intent."})),
   bookId: Type.Optional(Type.String()),
-  chapterNumber: Type.Optional(Type.Integer({ minimum: 1 })),
+  chapterNumber: Type.Optional(Type.Integer({ minimum: 1, description:"First existing chapter to review." })),
+  chapterCount: Type.Optional(Type.Integer({minimum:1,description:"Number of already drafted consecutive chapters; review as one manuscript. Wait until the entire requested range exists."})),
 });
 
 const ReviseChapterParams = Type.Object({
@@ -56,6 +61,7 @@ const ReviseChapterParams = Type.Object({
   instruction: Type.String(),
   bookId: Type.Optional(Type.String()),
   chapterNumber: Type.Optional(Type.Integer({ minimum: 1 })),
+  editorial:Type.Optional(Type.Boolean({description:"Explicitly request independent literary repair and blind comparison of the latest completed draft, after the writing phase."})),
   mode: Type.Optional(Type.Union([
     Type.Literal("spot-fix"), Type.Literal("polish"), Type.Literal("rewrite"),
     Type.Literal("rework"), Type.Literal("anti-detect"),
@@ -194,7 +200,7 @@ export function createWriteChaptersTool(
   return {
     name: "write_chapters",
     label: "Write chapters",
-    description: "Write a specific consecutive range of new chapters. startChapterNumber must match the next unwritten chapter; an existing or skipped range is rejected before generation. Inspect existing chapters for review, revision or export instead of resending an already completed writing range. This persists chapter artifacts and story state.",
+    description: "Write a specific consecutive range of new chapters. startChapterNumber must match the next unwritten chapter; an existing or skipped range is rejected before generation. Inspect existing chapters for review, revision or export instead of resending an already completed writing range. This persists UNREVIEWED chapter drafts and story memory, without literary review. Finish the entire requested draft range first. Use review_chapter separately only for an explicit editorial or combined writing-and-review request.",
     parameters: WriteChaptersParams,
     async execute(_toolCallId, params: Static<typeof WriteChaptersParams>, signal, onUpdate) {
         const bookId = resolveBookId("write_chapters", params.bookId, activeBookId);
@@ -204,8 +210,9 @@ export function createWriteChaptersTool(
           startChapterNumber: params.startChapterNumber,
           wordCount: params.chapterWordCount,
           externalContext: params.instruction,
+          planningMode:params.planningMode,
           onChapterComplete(result, completed, total) {
-            progress(onUpdate, `Completed chapter ${result.chapterNumber} (${completed}/${total}).`);
+            progress(onUpdate, `Drafted chapter ${result.chapterNumber} (${completed}/${total}); editorial review pending.`);
           },
         }));
         const first = results[0];
@@ -215,13 +222,14 @@ export function createWriteChaptersTool(
           status:checked.some(result=>result.delivery!.status==="needs_revision")?"needs_revision":"checks_passed",
           chapters:checked.map(result=>({chapterNumber:result.chapterNumber,...result.delivery})),
         }:undefined;
-        return textResult(`Completed ${results.length} chapter(s) for "${bookId}".`, {
+        return textResult(`Drafted ${results.length} chapter(s) for "${bookId}"; editorial review pending.`, {
           kind: results.length === 1 ? "chapter_written" : "chapters_written",
           bookId,
           requestedCount: count,
           startChapterNumber: params.startChapterNumber,
           endChapterNumber: params.startChapterNumber + count - 1,
           completedCount: results.length,
+          editorialStatus: "draft",
           ...(delivery?{delivery}:{}),
           observations,
           skillIds: skills.map((skill) => skill.skill.id),
@@ -245,6 +253,25 @@ export function createWriteChaptersTool(
   };
 }
 
+const CharacterSimulationParams=Type.Object({
+  entityId:Type.String({minLength:1,description:"Established character's exact entity ID."}),
+  perceivedSituation:Type.String({minLength:1,description:"Only the immediate environment and events this character can perceive; exclude future plot and secrets."}),
+  privateContext:Type.Optional(Type.String({description:"Only this character's own motives, feelings, relationships and constraints, when established."})),
+},{additionalProperties:false});
+
+export function createCharacterSimulationTool(pipeline:PipelineRunner,activeBookId:string,options:LongformToolOptions={}):AgentTool<typeof CharacterSimulationParams>{
+  return {
+    name:"simulate_character",
+    label:"Explore character response",
+    description:"Optional read-only candidate for difficult character decisions or conflicts. Supply only that character's perspective; never supply the full outline, other characters' private knowledge or future outcomes. Does not change the story, and is unnecessary for ordinary drafting.",
+    parameters:CharacterSimulationParams,
+    async execute(_toolCallId,params,signal){
+      const result=await runPipeline(pipeline,signal,options,()=>pipeline.simulateCharacter(activeBookId,params));
+      return textResult("Provisional character response: "+JSON.stringify(result),{kind:"character_simulation",workId:activeBookId,...result});
+    },
+  };
+}
+
 export function createReviewChapterTool(
   pipeline: PipelineRunner,
   activeBookId: string,
@@ -253,11 +280,22 @@ export function createReviewChapterTool(
   return {
     name: "review_chapter",
     label: "Review chapter",
-    description: "Review one persisted chapter and record evidence-backed observations.",
+    description: "Independently review already completed drafts, optionally a consecutive range as one manuscript. Assess literature and factual continuity separately. Do not modify prose or interleave review with drafting.",
     parameters: ReviewChapterParams,
     async execute(_toolCallId, params: Static<typeof ReviewChapterParams>, signal) {
         const bookId = resolveBookId("review_chapter", params.bookId, activeBookId);
+        if(params.disclosureExpectations?.length&&!params.blindRead)throw Error("Disclosure comparison requires blindRead.");
+        if(params.blindRead){
+          const target=params.chapterNumber;
+          const reading=await runPipeline(pipeline,signal,options,()=>pipeline.blindReadChapters(bookId,target,params.chapterCount??1,params.disclosureExpectations));
+          return textResult("Blind reading: "+JSON.stringify(reading),{kind:"manuscript_blind_reading",workId:bookId,bookId,...reading});
+        }
         const skills = activatedSkills(options, "auditor");
+        if((params.chapterCount??1)>1){
+          if(params.chapterNumber===undefined)throw new Error("A manuscript review range requires its first chapter.");
+          const review=await runPipeline(pipeline,signal,options,()=>pipeline.reviewChapters(bookId,params.chapterNumber!,params.chapterCount!));
+          return textResult("Reviewed "+review.chapterCount+" persisted drafts: "+review.editorialStatus+".",{kind:"manuscript_review",workId:bookId,bookId,...review,skillIds:skills.map(skill=>skill.skill.id)});
+        }
         const review = await runPipeline(pipeline, signal, options, () => pipeline.reviewChapter(bookId, params.chapterNumber));
         return textResult(`Reviewed chapter ${review.chapterNumber}; ${review.observations.length} observation(s).`, {
           kind: "chapter_review",
@@ -265,6 +303,7 @@ export function createReviewChapterTool(
           bookId,
           chapterNumber: review.chapterNumber,
           summary: review.summary,
+          editorialStatus:review.editorialStatus,
           observations: review.observations,
           ...(review.reviewedArtifact?{reviewedArtifact:review.reviewedArtifact}:{}),
           ...(review.delivery?{delivery:review.delivery}:{}),
@@ -292,7 +331,7 @@ export function createReviseChapterTool(
           pipeline,
           signal,
           options,
-          () => pipeline.reviseDraft(bookId, params.chapterNumber, mode, params.instruction,{targetText:params.targetText}),
+          () => pipeline.reviseDraft(bookId, params.chapterNumber, mode, params.instruction,{targetText:params.targetText,editorial:params.editorial}),
         );
         return textResult(
           result.changed ? `Revised chapter ${result.chapterNumber}.` : `Chapter ${result.chapterNumber} was unchanged.`,

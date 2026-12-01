@@ -1,6 +1,7 @@
 import {
   ChapterSummariesStateSchema,
   CurrentStateStateSchema,
+  CurrentStateFactSchema,
   HooksStateSchema,
   RuntimeStateDeltaSchema,
   StateManifestSchema,
@@ -11,7 +12,7 @@ import {
   type RuntimeStateDelta,
   type StateManifest,
 } from "../models/runtime-state.js";
-import { validateRuntimeState } from "./state-validator.js";
+import { validateParsedRuntimeState } from "./state-validator.js";
 import { applyStoryEntities, StoryIdentityIndex, factValidAt } from "./story-identity.js";
 import { HookDependencyIndex } from "./hook-graph.js";
 
@@ -54,6 +55,14 @@ export function applyRuntimeStateDelta(params: {
 
   const hooks = applyHookOps(snapshot.hooks, delta);
   const currentState = applyFactOps(snapshot.currentState, delta);
+  if(delta.eventOps!==undefined) {
+    const existing=(snapshot.currentState.events??[]).filter(event=>!allowReapply||event.sourceChapter!==delta.chapter);
+    currentState.events=[...existing,...delta.eventOps.map(event=>({...event,sourceChapter:delta.chapter}))];
+  }
+  if(delta.epistemicOps!==undefined||snapshot.currentState.epistemic!==undefined){
+    const existing=(snapshot.currentState.epistemic??[]).filter(record=>!allowReapply||record.sourceChapter!==delta.chapter);
+    currentState.epistemic=[...existing,...(delta.epistemicOps??[]).map(record=>({...record,sourceChapter:delta.chapter}))];
+  }
   const chapterSummaries = applySummaryDelta(snapshot.chapterSummaries, delta, allowReapply);
 
   const next: RuntimeStateSnapshot = {
@@ -66,7 +75,8 @@ export function applyRuntimeStateDelta(params: {
     chapterSummaries,
   };
 
-  const issues = validateRuntimeState(next);
+  // Every input component and new fact has been parsed; recheck cross-record invariants without cloning all history again.
+  const issues = validateParsedRuntimeState(next);
   if (issues.length > 0) {
     throw new Error(issues.map((issue) => `${issue.code}: ${issue.message}`).join("; "));
   }
@@ -75,7 +85,7 @@ export function applyRuntimeStateDelta(params: {
 }
 
 function applyHookOps(hooksState: HooksState, delta: RuntimeStateDelta): HooksState {
-  const hooksById = new Map(hooksState.hooks.map((hook) => [hook.hookId, { ...hook }]));
+  const hooksById = new Map(hooksState.hooks.map((hook) => [hook.hookId, hook]));
 
   const originallyResolved = new Set(hooksState.hooks.filter(hook=>hook.status==="resolved").map(hook=>hook.hookId));
   const resolves = new Set(delta.hookOps.resolve);
@@ -173,7 +183,8 @@ function applyFactOps(
     ? applyStoryEntities(currentState.entities ?? [],delta.entityOps,delta.chapter)
     : currentState.entities;
   const identities = new StoryIdentityIndex(entities);
-  const nextFacts = currentState.facts.map(fact => ({...fact}));
+  // Zod parsed a private copy of the input snapshot before mutation.
+  const nextFacts = currentState.facts.slice();
   type Fact = CurrentStateState["facts"][number];
   const active = new Map<string, Fact[]>();
   const removed = new Set<Fact>();
@@ -223,18 +234,19 @@ function applyFactOps(
     const bucket = active.get(k) ?? [];
     if (bucket.some(fact=>objectMatches(fact,object,objectEntity?.id))) continue;
     for (const fact of bucket) expire(fact);
-    const fact: Fact = {
+    const fact: Fact = CurrentStateFactSchema.parse({
       subject:subjectEntity?.name ?? subject,predicate,object:objectEntity?.name ?? object,
       ...(subjectEntity ? {subjectId:subjectEntity.id} : {}),
       ...(objectEntity ? {objectEntityId:objectEntity.id} : {}),
       validFromChapter:delta.chapter,validUntilChapter:null,sourceChapter:delta.chapter,
-    };
+    });
     nextFacts.push(fact);
     active.set(k,[fact]);
   }
   return {
     chapter:delta.chapter,
     ...(entities ? {entities} : {}),
+    ...(currentState.events ? {events:currentState.events} : {}),
     facts: (removed.size ? nextFacts.filter(fact=>!removed.has(fact)) : nextFacts).sort((left,right)=>(
       left.predicate.localeCompare(right.predicate) || left.object.localeCompare(right.object)
     )),

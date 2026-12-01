@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { writeSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { CapabilityRegistry, CreativeEpisodeStore, CreativeHarnessRuntime, createBuiltInWorkProfileRegistry, createInitialWorkManifestWrite, createReplaceWorkArtifactTool, loadWorkManifest } from "../packages/core/dist/harness/index.js";
 import { GoalStore } from "../packages/core/dist/harness/goal-store.js";
@@ -26,9 +27,10 @@ if(process.argv[2]==="worker"){
   const {store,runtime}=openRuntime(root);
   // Kill the actual process immediately before receipt persistence, after
   // the underlying action and its authoritative episode event committed.
-  if(mode==="before-receipt") store.recordReceipt=()=>process.kill(process.pid,"SIGKILL");
+  const crash=()=>{writeSync(2,"crash-boundary:"+mode+"\n");process.kill(process.pid,"SIGKILL");};
+  if(mode==="before-receipt") store.recordReceipt=crash;
   await runtime.runNext("goal",async()=>{
-    process.kill(process.pid,"SIGKILL");
+    crash();
     throw new Error("unreachable");
   });
   throw new Error("worker unexpectedly returned");
@@ -51,7 +53,9 @@ if(process.argv[2]==="worker"){
       const child=spawn(process.execPath,[fileURLToPath(import.meta.url),"worker",root,mode],{stdio:["ignore","pipe","pipe"]});
       let stderr="";child.stderr.on("data",chunk=>stderr+=chunk);
       const [code,signal]=await once(child,"close");
-      assert.equal(signal,"SIGKILL",JSON.stringify({mode,code,stderr}));
+      assert.ok(stderr.includes("crash-boundary:"+mode+"\n"),JSON.stringify({mode,code,signal,stderr}));
+      if(process.platform==="win32"){assert.equal(code,1);assert.equal(signal,null);}
+      else assert.equal(signal,"SIGKILL",JSON.stringify({mode,code,stderr}));
       const reopened=openRuntime(root);
       try{
         const before=reopened.store.require("goal").tasks[0];
@@ -69,7 +73,7 @@ if(process.argv[2]==="worker"){
         assert.equal(result.status,"completed");
         assert.equal(result.tasks[0].attempts,1);
         assert.equal((await loadWorkManifest(root,"script")).artifacts[0].revisions.length,2);
-        console.log(JSON.stringify({mode,signal,before:before.status,receiptBefore:Boolean(before.receipt),after:result.status,attempts:1,revisions:2,duplicateWrites:0}));
+        console.log(JSON.stringify({mode,code,signal,before:before.status,receiptBefore:Boolean(before.receipt),after:result.status,attempts:1,revisions:2,duplicateWrites:0}));
       }finally{reopened.close();}
     }finally{await rm(root,{recursive:true,force:true});}
   }

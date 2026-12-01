@@ -35,10 +35,13 @@ export class ContinuityAuditor extends BaseAgent {
       readonly language: "zh" | "en";
       readonly contextPackage: ContextPackage;
       readonly temperature?: number;
+      readonly continuityOnly?: boolean;
     },
   ): Promise<AuditResult> {
     const isEnglish = options.language === "en";
-    const systemPrompt = isEnglish
+    const systemPrompt = options.continuityOnly ? (isEnglish
+      ? "Check only factual continuity: canon, timeline, knowledge, causal prerequisites, identity, possessions and explicit author constraints. Do not judge prose style here; a separate literary editor does that. Cite actual numbered chapter lines for material contradictions. An empty observations array is valid."
+      : "仅检查正典、时间、认知、因果前提、身份、物品归属及作者明确要求的事实连续性；文学质量由独立编辑负责。实际矛盾须引用正文编号行。没有问题可以返回空观察。") : isEnglish
       ? "Audit this chapter against the activated review Skill and supplied governed context. Identify each observation with a code, assessment and exact numbered source lines. Do not estimate length; the host computes it. Return a concise overall summary. An empty observations array is valid."
       : "按已激活的审稿 Skill 和权威上下文审查本章。为每条观察提交代码、判断以及所给编号原文中的确切证据行。不估算字数，字数由宿主计算。提交简短总结，observations 为空是合法结果。";
     const governedContext = renderNarrativeSelectedContext(
@@ -72,7 +75,7 @@ export class ContinuityAuditor extends BaseAgent {
         }
       }
     }
-    const deterministicFindings = lintChapterStyle(chapterContent);
+    const deterministicFindings = options.continuityOnly ? [] : lintChapterStyle(chapterContent);
     const userPrompt = JSON.stringify({ chapterNumber, comparison,
       ...(deterministicFindings.length ? { deterministicFindings: deterministicFindings.map(finding => ({ ...finding, paragraph: finding.paragraph + 1 })),
         deterministicFindingInstruction: "Host style flags are optional diagnostic cues, not defects by themselves. Only report a material problem in context; preserve intentional diction, rhythm, punctuation and voice. Cite exact chapter source lines." } : {}),
