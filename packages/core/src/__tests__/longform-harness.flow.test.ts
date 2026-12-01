@@ -1,3 +1,4 @@
+import { closeStorySearchWorker } from "../retrieval/story-search.js";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import {readFileSync} from 'node:fs';
 import { tmpdir } from "node:os";
@@ -31,6 +32,7 @@ describe("long-form harness mini-flow", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    await closeStorySearchWorker();
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   });
 

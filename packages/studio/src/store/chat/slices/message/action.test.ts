@@ -79,6 +79,29 @@ describe("chat message actions", () => {
     expect(fakeEventSources[0]!.closed).toBe(true);
   });
 
+  it("discards queued deltas after a detached subscription is closed", async()=>{
+    const store=createTestStore();
+    const sessionId=store.getState().createDraftSession(null,"chat");
+    store.getState().setSelectedModel("fixture","custom");
+    let resolveAgent!:(value:unknown)=>void;
+    fetchJson.mockResolvedValueOnce({session:{sessionId,bookId:null,sessionKind:"chat"}})
+      .mockImplementationOnce(()=>new Promise(resolve=>{resolveAgent=resolve;}));
+    const sent=store.getState().sendMessage(sessionId,"continue");
+    await vi.waitFor(()=>expect(fakeEventSources).toHaveLength(1));
+    vi.useFakeTimers();
+    try{
+      fakeEventSources[0]!.emit("draft:delta",{sessionId,text:"stale chunk"});
+      const before=store.getState().sessions[sessionId]!.messages;
+      store.getState().sessions[sessionId]!.stream!.close();
+      vi.advanceTimersByTime(1000);
+      expect(store.getState().sessions[sessionId]!.messages).toBe(before);
+    }finally{
+      vi.useRealTimers();
+      resolveAgent({response:"Final text",session:{sessionId,sessionKind:"chat"}});
+      await sent;
+    }
+  });
+
   it("creates a Work session while retaining the selected service and model identity", async () => {
     const store = createTestStore();
     store.setState({selectedModel:"shared-model",selectedService:"custom:responses"});
@@ -387,6 +410,26 @@ describe("chat message actions", () => {
     ]);
 
     expect(store.getState().resolvedProposals).toEqual({ "proposal-1": "confirmed" });
+  });
+
+  it("coalesces concurrent ordinary detail reads, but lets reconciliation supersede them", async () => {
+    const store = createTestStore();
+    const sessionId = "coalesced-detail";
+    let complete!: (value: unknown) => void;
+    fetchJson.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    const first = store.getState().loadSessionDetail(sessionId);
+    const second = store.getState().loadSessionDetail(sessionId);
+    expect(first).toBe(second);
+    expect(fetchJson).toHaveBeenCalledTimes(1);
+    const snapshot = { session: { sessionId, bookId: null, sessionKind: "chat" as const,
+      messages: [{ role: "user" as const, content: "New", timestamp: 2 }] }, chatRequest: null };
+    expect(await store.getState().loadSessionDetail(sessionId, true, snapshot)).toBe(true);
+    complete({ session: { ...snapshot.session, messages: [{ role: "user", content: "Old", timestamp: 1 }] } });
+    expect(await first).toBe(false);
+    expect(store.getState().sessions[sessionId]?.messages[0]?.content).toBe("New");
+    fetchJson.mockResolvedValueOnce(snapshot);
+    expect(await store.getState().loadSessionDetail(sessionId)).toBe(true);
+    expect(fetchJson).toHaveBeenCalledTimes(2);
   });
 
   it("does not replace an active local stream while session detail is loading", async () => {

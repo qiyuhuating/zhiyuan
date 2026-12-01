@@ -48,7 +48,7 @@ own origin.
 
 ## Compatibility
 
-Node.js 22.16.0 or later is required. Core, Studio, and CLI package versions are
+Node.js 26 LTS (26.14.0 or later within 26.x) is required. Core, Studio, and CLI package versions are
 aligned at 2.0.0. Legacy migration is available through `inkos work migrate`;
 preview before applying with `--apply`. Migration preserves legacy source files
 and reports conflicts rather than overwriting them.

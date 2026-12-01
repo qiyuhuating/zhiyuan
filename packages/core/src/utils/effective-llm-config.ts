@@ -49,6 +49,7 @@ export interface EffectiveLLMDiagnostics {
 
 export interface EffectiveLLMConfigResult {
   readonly config: ProjectConfig;
+  readonly languageExplicit: boolean;
   readonly llm: LLMConfig;
   readonly diagnostics: EffectiveLLMDiagnostics;
 }
@@ -75,6 +76,7 @@ export async function resolveEffectiveLLMConfig(
   input: ResolveEffectiveLLMConfigInput,
 ): Promise<EffectiveLLMConfigResult> {
   const config = await readProjectConfig(input.projectRoot);
+  const languageExplicit = "language" in config && config.language !== "";
   const llm = { ...((config.llm ?? {}) as Record<string, unknown>) };
   const services = normalizeServiceEntries(llm.services);
   const configMode = resolveConfigMode(input.consumer, llm.configSource, services);
@@ -124,6 +126,7 @@ export async function resolveEffectiveLLMConfig(
   const parsed = ProjectConfigSchema.parse(config);
   return {
     config: parsed,
+    languageExplicit,
     llm: parsed.llm,
     diagnostics,
   };
@@ -131,8 +134,9 @@ export async function resolveEffectiveLLMConfig(
 
 async function readProjectConfig(root: string): Promise<Record<string, unknown>> {
   const configPath = join(root, "inkos.json");
+  let raw: string;
   try {
-    await access(configPath);
+    raw = await readFile(configPath, "utf-8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     throw new LLMConfigurationError(
@@ -141,7 +145,6 @@ async function readProjectConfig(root: string): Promise<Record<string, unknown>>
     );
   }
 
-  const raw = await readFile(configPath, "utf-8");
   try {
     return JSON.parse(raw) as Record<string, unknown>;
   } catch {

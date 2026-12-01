@@ -35,7 +35,7 @@
     "release": "pnpm build && pnpm test"
   },
   "engines": {
-    "node": ">=22.16.0",
+    "node": ">=26.14.0 <27",
     "pnpm": ">=9.0.0"
   },
   "pnpm": {

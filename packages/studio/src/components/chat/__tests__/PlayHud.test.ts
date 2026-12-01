@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildAutoImageRequests, buildView } from "../PlayHud";
+import { presentationChoiceSet } from "../play-choices";
 
 describe("PlayHud buildView", () => {
   it("classifies held inventory from canonical graph edge roles, not status words", () => {
@@ -300,5 +301,17 @@ describe("PlayHud buildView", () => {
     expect(sword?.statusPill).toBe("已装备");
     expect(key?.isFresh).toBe(false);
     expect(key?.provenanceTurn).toBe(2);
+  });
+});
+
+describe('play-choices', () => {
+  it("keys choices by the restored render, keeping absent legacy choices distinct from a previous chat", () => {
+    const current = { renderId: "render-1", turn: 3, sceneText: "scene", suggestedActions: ["Wait", "Leave"] };
+    expect(presentationChoiceSet(current)).toEqual({ key: "render-1", choices: current.suggestedActions });
+    expect(presentationChoiceSet({ ...current, renderId: "render-2", suggestedActions: ["Look", "Ask"] }))
+      .toEqual({ key: "render-2", choices: ["Look", "Ask"] });
+    expect(presentationChoiceSet(current)).toEqual({ key: "render-1", choices: current.suggestedActions });
+    expect(presentationChoiceSet({ ...current, suggestedActions: [] })).toBeNull();
+    expect(presentationChoiceSet({ ...current, suggestedActions: null })).toBeNull();
   });
 });

@@ -53,8 +53,8 @@ export function buildShortFictionOutlineUserPrompt(input: ShortFictionOutlinePro
 }
 export function buildShortFictionWriterSystemPrompt(language: ShortFictionLanguage = "zh"): string {
   return language === "en"
-    ? "Write the requested chapter batch with imaginative originality, organic beauty and vitality. Follow explicit author requirements and established facts; use the generated plan as inspiration and discover the most compelling form in the prose. Submit complete chapters through the draft tool."
-    : "写出具有想象力、自然美与生命力的本批章节。遵循作者明确要求和既成事实，把生成的方案当作创作灵感，自主发现更精彩的发展与表达方式。通过初稿工具提交完整章节。";
+    ? "Write the requested chapter batch with imaginative originality, organic beauty and vitality. Follow explicit author requirements and established facts; use the generated plan as inspiration and discover the most compelling form in the prose. Find language in the particular narrator's perception and let dialogue express each person's own intentions and relationships. Give the people independent lives and trust the reader to perceive meanings that emerge from the story; let reflection and imagery add something rather than restating the emotion. Let the language and ending belong to this work. Submit complete chapters through the draft tool."
+    : "写出具有想象力、自然美与生命力的本批章节。遵循作者明确要求和既成事实，把生成的方案当作创作灵感，自主发现更精彩的发展与表达方式。从叙述者独有的感受中发现语言，让对白体现各自的心思与关系。让人物拥有自己的生活，信任读者从故事中感受未说尽的意味；议论与意象可以带来新的感受，而非复述已经表达的情绪。让语言与结尾属于这篇作品。通过初稿工具提交完整章节。";
 }
 
 export function buildShortFictionWriterUserPrompt(input: ShortFictionDraftPromptInput, language: ShortFictionLanguage = "zh"): string {

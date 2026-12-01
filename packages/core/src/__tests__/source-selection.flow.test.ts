@@ -1,3 +1,4 @@
+import { closeStorySearchWorker } from "../retrieval/story-search.js";
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
@@ -71,11 +72,11 @@ it('keeps the complete source corpus without a model dependency when it fits, an
     const writer=vi.spyOn(WriterAgent.prototype,'writeChapter').mockRejectedValue(Object.assign(new Error('Writing boundary reached'),{code:'WRITER_BOUNDARY'}));
     await expect(new PipelineRunner({projectRoot:root,client,model:'fixture'}).writeChapters(book.id,1,{startChapterNumber:1})).rejects.toMatchObject({code:'WRITER_BOUNDARY'});
     expect(calls).toBe(1);
-    expect(new Set(writer.mock.calls[0]![0].contextPackage?.selectedContext.map(entry=>entry.source))).toEqual(new Set([...completeSources,'story/current_focus.md','story/author_intent.md']));
+    expect(new Set(writer.mock.calls[0]![0].contextPackage?.selectedContext.map(entry=>entry.source))).toEqual(new Set(completeSources));
     const pipelineTrace=JSON.parse(await readFile(join(bookDir,'story/runtime/chapter-0001.trace.json'),'utf8'));
     expect(pipelineTrace.retrieval).toMatchObject({selectionMode:'complete',semanticSelectedIds:[]});
     expect(await state.loadChapterIndex(book.id)).toEqual([]);
-  }finally{vi.restoreAllMocks();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(root,{recursive:true,force:true});}
+  }finally{vi.restoreAllMocks();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await closeStorySearchWorker();await rm(root,{recursive:true,force:true});}
 },20000);
 
 it('selects a source by its bounded candidate number while preserving its exact external identifier',async()=>{
@@ -96,5 +97,5 @@ it('selects a source by its bounded candidate number while preserving its exact 
     const result=await new ComposerAgent({client,model:'fixture',projectRoot:root}).selectOutlineSections({fileName:'notes.md',kind:'current-state',chapterNumber:3,goal:'Select the second observation.',outlineNode:'',language:'en',candidates:sources.map((source,index)=>({source,heading:'Observation '+index,excerpt:'Source evidence '+index}))});
     expect(result).toEqual([sources[1]]);
     expect(calls).toBe(2);
-  }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(root,{recursive:true,force:true});}
+  }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await closeStorySearchWorker();await rm(root,{recursive:true,force:true});}
 },15000);

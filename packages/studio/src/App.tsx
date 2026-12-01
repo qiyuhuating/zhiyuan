@@ -1,38 +1,72 @@
-import { useState, useEffect, lazy, Suspense } from "react";
+import { useState, useEffect, useMemo, useRef, lazy, Suspense, memo } from "react";
 import { useHashRoute } from "./hooks/use-hash-route";
 import type { HashRoute } from "./hooks/use-hash-route";
 import { Sidebar } from "./components/Sidebar";
 import { Dashboard } from "./pages/Dashboard";
-import { WorkInspector } from "./pages/WorkInspector";
-import { ChatPage } from "./pages/ChatPage";
-import { BookDetail } from "./pages/BookDetail";
-import { ChapterReader } from "./pages/ChapterReader";
-import { Analytics } from "./pages/Analytics";
-import { ServiceListPage } from "./pages/ServiceListPage";
-import { ServiceDetailPage } from "./pages/ServiceDetailPage";
-import { ProjectSettings } from "./pages/ProjectSettings";
-import { TruthFiles } from "./pages/TruthFiles";
-import { DaemonControl } from "./pages/DaemonControl";
-import { LogViewer } from "./pages/LogViewer";
-import { StyleManager } from "./pages/StyleManager";
-import { TranslationManager } from "./pages/TranslationManager";
-import { ImportManager } from "./pages/ImportManager";
-import { RadarView } from "./pages/RadarView";
-import { DoctorView } from "./pages/DoctorView";
-import { StoryPlayer } from "./pages/StoryPlayer";
-import { StoryGraphTree } from "./pages/StoryGraphTree";
+const DashboardView = memo(Dashboard);
+const ServiceListPage = lazy(() => import("./pages/ServiceListPage").then(module => ({ default: module.ServiceListPage })));
 const FlowView = lazy(() => import("./pages/FlowView"));
 const FilmWizard = lazy(() => import("./pages/FilmWizard"));
-import { LanguageSelector } from "./pages/LanguageSelector";
-import { BookSidebar, BookSidebarToggle } from "./components/chat/BookSidebar";
+const LanguageSelector = lazy(() => import("./pages/LanguageSelector").then(module => ({default:module.LanguageSelector})));
+const BookSidebar = lazy(() => import("./components/chat/BookSidebar").then(module => ({ default: module.BookSidebar })));
+const BookSidebarToggle = lazy(() => import("./components/chat/BookSidebar").then(module => ({ default: module.BookSidebarToggle })));
 import { useSSE } from "./hooks/use-sse";
 import { useSessionEvents } from "./hooks/use-session-events";
 import { useTheme } from "./hooks/use-theme";
-import { useI18n } from "./hooks/use-i18n";
+import { i18nForLanguage } from "./hooks/use-i18n";
 import { setAppLanguage, tr } from "./lib/app-language";
 import { postApi, putApi, useApi } from "./hooks/use-api";
+import { useChatStore } from "./store/chat";
+import { setBookCreateSessionId, setProjectChatSessionId } from "./pages/chat-page-state";
 import { Sun, Moon } from "lucide-react";
 import { House } from "lucide-react";
+
+const WorkInspector = lazy(() => import("./pages/WorkInspector").then(module => ({ default: module.WorkInspector })));
+// Keep chat split from the dashboard, without suspending the parent route.
+// React may delay a Suspense fallback retry even after the chunk is ready.
+type ChatModule = typeof import("./pages/ChatPage");
+let loadedChatModule: ChatModule | undefined;
+let loadingChatModule: Promise<ChatModule> | undefined;
+function loadChatModule(): Promise<ChatModule> {
+  return loadingChatModule ??= import("./pages/ChatPage").then(value => {
+    loadedChatModule = value;
+    return value;
+  }, reason => {
+    loadingChatModule = undefined;
+    throw reason;
+  });
+}
+
+function prepareChat() { void loadChatModule().catch(() => {}); }
+
+function ChatPage(props: import("./pages/ChatPage").ChatPageProps) {
+  const [module,setModule] = useState<ChatModule | undefined>(()=>loadedChatModule);
+  const [error,setError] = useState<unknown>();
+  useEffect(()=>{
+    if(module)return;
+    let live=true;
+    void loadChatModule().then(value=>{if(live)setModule(value);},reason=>{if(live)setError(reason);});
+    return ()=>{live=false;};
+  },[module]);
+  if(error)throw error;
+  if(!module)return <div role="status" className="p-6 text-sm text-muted-foreground">{tr("加载中…","Loading…")}</div>;
+  return <module.ChatPage {...props}/>;
+}
+const BookDetail = lazy(() => import("./pages/BookDetail").then(module => ({ default: module.BookDetail })));
+const ChapterReader = lazy(() => import("./pages/ChapterReader").then(module => ({ default: module.ChapterReader })));
+const Analytics = lazy(() => import("./pages/Analytics").then(module => ({ default: module.Analytics })));
+const ServiceDetailPage = lazy(() => import("./pages/ServiceDetailPage").then(module => ({ default: module.ServiceDetailPage })));
+const ProjectSettings = lazy(() => import("./pages/ProjectSettings").then(module => ({ default: module.ProjectSettings })));
+const TruthFiles = lazy(() => import("./pages/TruthFiles").then(module => ({ default: module.TruthFiles })));
+const DaemonControl = lazy(() => import("./pages/DaemonControl").then(module => ({ default: module.DaemonControl })));
+const LogViewer = lazy(() => import("./pages/LogViewer").then(module => ({ default: module.LogViewer })));
+const StyleManager = lazy(() => import("./pages/StyleManager").then(module => ({ default: module.StyleManager })));
+const TranslationManager = lazy(() => import("./pages/TranslationManager").then(module => ({ default: module.TranslationManager })));
+const ImportManager = lazy(() => import("./pages/ImportManager").then(module => ({ default: module.ImportManager })));
+const RadarView = lazy(() => import("./pages/RadarView").then(module => ({ default: module.RadarView })));
+const DoctorView = lazy(() => import("./pages/DoctorView").then(module => ({ default: module.DoctorView })));
+const StoryPlayer = lazy(() => import("./pages/StoryPlayer").then(module => ({ default: module.StoryPlayer })));
+const StoryGraphTree = lazy(() => import("./pages/StoryGraphTree").then(module => ({ default: module.StoryGraphTree })));
 
 export type { HashRoute as Route } from "./hooks/use-hash-route";
 
@@ -53,14 +87,48 @@ export function deriveStartupGate(input: {
   return input.projectError ? "error" : "loading";
 }
 
+const NATIVE_HANDOFF_KEY = "zhiyuan.native-handoff";
+interface NativeHandoff { sessionId: string; draft: string }
+function readNativeHandoff(): NativeHandoff | null {
+  const raw = sessionStorage.getItem(NATIVE_HANDOFF_KEY);
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw);
+    return typeof value?.sessionId === "string" && typeof value.draft === "string" ? value : null;
+  } catch { return null; }
+}
+
 export function App() {
   const { route, setRoute } = useHashRoute();
   const sse = useSSE();
   const { theme, setTheme } = useTheme();
-  const { t, lang: currentLang } = useI18n();
   const { data: project, error: projectError, refetch: refetchProject } = useApi<{ language: string; languageExplicit: boolean }>("/project");
-  const [showLanguageSelector, setShowLanguageSelector] = useState(false);
-  const [ready, setReady] = useState(false);
+  const { t, lang: currentLang } = useMemo(() => i18nForLanguage(project?.language), [project?.language]);
+  const [languageSelected, setLanguageSelected] = useState(false);
+  const showLanguageSelector = Boolean(project && !project.languageExplicit && !languageSelected);
+  const ready = project !== null;
+  const [visitedDashboard, setVisitedDashboard] = useState(route.page === "dashboard");
+  if (route.page === "dashboard" && !visitedDashboard) setVisitedDashboard(true);
+  const dashboardVisible = route.page === "dashboard";
+  const dashboardWasVisible = useRef(false);
+  useEffect(() => {
+    if (!ready || showLanguageSelector || !dashboardVisible) return;
+    if (!dashboardWasVisible.current) {
+      dashboardWasVisible.current = true;
+      return;
+    }
+    // Refresh after the retained library has had a chance to paint.
+    let timer: number | undefined;
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => window.dispatchEvent(new Event("zhiyuan:dashboard-revalidate")), 0);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [dashboardVisible, ready, showLanguageSelector]);
+  const [nativeHandoff, setNativeHandoff] = useState(readNativeHandoff);
+  const [nativeError, setNativeError] = useState(false);
 
   const isDark = theme === "dark";
 
@@ -79,19 +147,53 @@ export function App() {
   }, [isDark]);
 
   useEffect(() => {
-    if (project) {
-      if (!project.languageExplicit) {
-        setShowLanguageSelector(true);
+    if (!nativeHandoff || !ready || showLanguageSelector || nativeError) return;
+    let active = true;
+    void (async () => {
+      const store = useChatStore.getState();
+      if (!await store.loadSessionDetail(nativeHandoff.sessionId)) throw Error("Session not available");
+      if (!active) return;
+      const session = useChatStore.getState().sessions[nativeHandoff.sessionId];
+      if (!session) throw Error("Session not available");
+      let target: HashRoute;
+      if (session.sessionKind === "work" && session.workId && session.profileId) {
+        target = {page:"work-chat",workId:session.workId,profileId:session.profileId};
+      } else if (session.sessionKind === "interactive-film-authoring" && session.bookId) {
+        target = {page:"film-author",projectId:session.bookId};
+      } else if (session.bookId) {
+        target = {page:"book",bookId:session.bookId};
+      } else if (session.sessionKind === "book-create") {
+        setBookCreateSessionId(nativeHandoff.sessionId);
+        target = {page:"book-create"};
+      } else if (!session.sessionKind || session.sessionKind === "chat") {
+        setProjectChatSessionId(nativeHandoff.sessionId);
+        target = {page:"chat"};
+      } else {
+        throw Error("This session requires its dedicated Studio surface");
       }
-      setReady(true);
-    }
-  }, [project]);
+      store.activateSession(nativeHandoff.sessionId);
+      store.setInput(nativeHandoff.draft);
+      setRoute(target);
+      sessionStorage.removeItem(NATIVE_HANDOFF_KEY);
+      setNativeHandoff(null);
+    })().catch(() => { if (active) setNativeError(true); });
+    return () => { active = false; };
+  }, [nativeHandoff, ready, showLanguageSelector, nativeError, setRoute]);
+
+  // Keep the fast round23 preload while isolating session updates from the shell.
+  useEffect(() => {
+    if (!ready || showLanguageSelector || route.page !== "dashboard" || loadedChatModule) return;
+    if (typeof window.requestIdleCallback !== "function") return;
+    const idle = window.requestIdleCallback(prepareChat);
+    return () => window.cancelIdleCallback(idle);
+  }, [ready, showLanguageSelector, route.page]);
 
   useSessionEvents(sse, route, setRoute);
 
-  const nav = {
+  const nav = useMemo(() => ({
     toDashboard: () => setRoute({ page: "dashboard" }),
-    toChat: () => setRoute({ page: "chat" }),
+    prepareChat,
+    toChat: () => { prepareChat(); setRoute({ page: "chat" }); },
     toBook: (bookId: string) => setRoute({ page: "book", bookId }),
     toBookSettings: (bookId: string) => setRoute({ page: "book-settings", bookId }),
     toBookCreate: () => setRoute({ page: "book-create" }),
@@ -116,7 +218,7 @@ export function App() {
     toFlow: (projectId: string) => setRoute({ page: "flow", projectId }),
     toFilmAuthor: (projectId: string) => setRoute({ page: "film-author", projectId }),
     toFilmStudio: (projectId: string) => setRoute({ page: "film-studio", projectId }),
-  };
+  }), [setRoute]);
 
   const activeBookId = deriveActiveBookId(route);
   const activePage =
@@ -164,13 +266,34 @@ export function App() {
 
   if (showLanguageSelector) {
     return (
+      <Suspense fallback={<div role="status" className="min-h-screen bg-background"/>}>
       <LanguageSelector
         onSelect={async (lang) => {
           await postApi("/project/language", { language: lang });
-          setShowLanguageSelector(false);
+          setLanguageSelected(true);
           refetchProject();
         }}
       />
+      </Suspense>
+    );
+  }
+
+  if (nativeHandoff) {
+    return (
+      <div className="min-h-screen bg-background text-foreground flex items-center justify-center p-6">
+        <div className="max-w-lg w-full space-y-4">
+          <p role="status">{nativeError ? tr("无法恢复原生会话，草稿仍保留在此。","Could not restore the native session. Your draft is preserved below.") : tr("正在打开会话…","Opening session…")}</p>
+          {nativeError && <>
+            <textarea aria-label={tr("未发送的草稿","Unsent draft")} className="w-full min-h-40 rounded-lg border p-3 bg-background" readOnly value={nativeHandoff.draft}/>
+            <button type="button" onClick={() => setNativeError(false)}>{tr("重试","Retry")}</button>
+            <button type="button" className="ml-4" onClick={() => {
+              sessionStorage.removeItem(NATIVE_HANDOFF_KEY);
+              setNativeHandoff(null);
+              setRoute({page:"dashboard"});
+            }}>{tr("放弃交接并返回首页","Discard handoff and return home")}</button>
+          </>}
+        </div>
+      </div>
     );
   }
 
@@ -228,9 +351,10 @@ export function App() {
 
         {/* Main Content Area */}
         <main className="flex-1 relative overflow-y-auto scroll-smooth">
-          {route.page === "dashboard" && (
-            <div className="max-w-4xl mx-auto px-6 py-12 md:px-12 lg:py-16 fade-in">
-              <Dashboard nav={nav} sse={sse} theme={theme} t={t} />
+          <Suspense fallback={<div role="status" className="p-6 text-sm text-muted-foreground">{tr("加载中…", "Loading…")}</div>}>
+          {visitedDashboard && (
+            <div hidden={!dashboardVisible} className="max-w-4xl mx-auto px-6 py-12 md:px-12 lg:py-16">
+              <DashboardView nav={nav} sse={sse} theme={theme} t={t} />
             </div>
           )}
           {route.page === "work" && (
@@ -389,6 +513,7 @@ export function App() {
               <FlowView projectId={route.projectId} nav={nav} theme={theme} t={t} />
             </Suspense>
           )}
+          </Suspense>
         </main>
       </div>
     </div>

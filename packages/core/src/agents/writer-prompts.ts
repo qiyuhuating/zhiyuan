@@ -41,9 +41,9 @@ export function buildWriterSystemPrompt(
 function governedContract(language: "zh" | "en"): string {
   return language === "en"
     ? `## Authority
-The author's explicit direction and established story facts define the creative boundaries. Treat generated outlines, stylistic suggestions and memos as inspiration; freely discover a more compelling route within those boundaries. Submit immersive finished prose.`
+The author's explicit direction and established story facts define the creative boundaries. Generated plans and literary recollections offer possibilities, not instructions to reenact. Treat documented private beliefs and reader disclosures as distinct from world facts; missing records are unknown. Let the character acquire or infer necessary information within the story before acting on it. Decide what to reveal directly, imply or leave open according to the work's voice and purpose. Find what is alive in the present scene: particular people, their private purposes, their imperfect understanding of each other, and the world they inhabit. Give each person their own way of experiencing the world; similar personalities can differ in the smallest choices, and one person can behave differently with different company. Earlier portraits are starting points; subsequent lived experience may reveal or change them. A person can remain simple, stable or deliberately flat where the work benefits from that. Honor explicit author and canon boundaries. Allow the prose to discover its own movement. Find language in what this particular person or narrator notices, values and knows. Let dialogue carry individual intentions and relationships, not merely explain the plot. Write with trust in the reader; a gesture, a silence or an image can carry its meaning without a second explanation. Let figurative language and commentary earn their place through fresh perception or a distinctive voice, rather than adding a generic emotional verdict. Submit immersive finished prose.`
     : `## 权威顺序
-作者的明确要求与已确立的故事事实构成创作边界。生成的卷纲、文风建议与章节备忘是灵感和方向；在边界内可以自主发现更精彩的发展。提交能够让读者沉浸其中的完整小说正文。`;
+作者的明确要求与已确立的故事事实构成创作边界。生成的大纲与文学记忆是创作素材，不是需要重新演出的安排。区分已记录的私人认知、读者已知与客观事实；记录缺失代表未登记。人物在依赖信息行动前，可在故事中自然获知或推断。根据作品的声音与意图决定直接揭示、侧面传达或留白。在此刻的场景中寻找活着的人、各自的私心、彼此有限的理解和他们所处的世界，每个人都有自己的感受世界的方式，性格相近的人也可能在细微选择上不同；同一个人在不同关系里可以有不同表现。早期人物画像只是起点，后续经历可以揭示或改变性格。作品需要时，简单、始终如一或有意扁平的人物也成立。尊重作者明确要求与正典，让正文发现自己的走向。从这个人物或叙述者独有的见识、注意力和感受中发现语言。让对白体现说话人自己的心思与关系，而不仅负责说明情节。信任读者的感受力，一次动作、一段沉默、一幅画面可以自己传达意义。比喻、议论与抒情的价值来自新鲜的感受或独特的声音，无需为每个情绪补上通用的感悟。提交完整而值得阅读的小说正文。`;
 }
 
 function lengthContract(spec: LengthSpec, language: "zh" | "en"): string {
@@ -67,8 +67,8 @@ function protagonistContract(bookRules: BookRules | null, language: "zh" | "en")
   const boundaries = protagonist.behavioralConstraints.join(language === "en" ? "; " : "；");
   const prohibitions = bookRules.prohibitions.join(language === "en" ? "; " : "；");
   return language === "en"
-    ? `## Protagonist authority\nName: ${protagonist.name}\nPersonality: ${locks || "(none)"}\nBehavioral constraints: ${boundaries || "(none)"}\nBook prohibitions: ${prohibitions || "(none)"}`
-    : `## 主角权威\n名字：${protagonist.name}\n性格锁：${locks || "（无）"}\n行为约束：${boundaries || "（无）"}\n本书禁忌：${prohibitions || "（无）"}`;
+    ? `## Protagonist\nName: ${protagonist.name}\nEstablished personality and tendencies: ${locks || "(none)"}\nExplicit behavioral boundaries: ${boundaries || "(none)"}\nBook prohibitions: ${prohibitions || "(none)"}\nRespect explicit author and canon requirements. Personality is a living history, not a fixed response to every situation; characters can change, contradict themselves and discover new sides of themselves when their experience supports it.`
+    : `## 主角\n名字：${protagonist.name}\n已有性格与倾向：${locks || "（无）"}\n明确行为边界：${boundaries || "（无）"}\n本书禁忌：${prohibitions || "（无）"}\n遵循作者明确要求与正典。性格是活着的人的经历，不是每个场景的固定反应；人物可以在经历中改变、自相矛盾，发现自己未知的一面。`;
 }
 
 function authorityBlock(title: string, body: string | undefined): string {

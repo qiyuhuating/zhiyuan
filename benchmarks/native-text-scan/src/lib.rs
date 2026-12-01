@@ -86,3 +86,61 @@ mod tests {
         }
     }
 }
+
+// Exact fast path for normalized ASCII prose. Complex boundary rules remain ICU.
+// A punctuation mark between alphanumerics may join a UAX #29 word; only
+// an apostrophe between letters is supported here. Everything else falls back.
+fn ascii_index_tokens(bytes: &[u8], output: &mut [u8]) -> Option<usize> {
+    let mut i = 0;
+    let mut written = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphanumeric() {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i].is_ascii_alphanumeric() {
+                    i += 1;
+                } else if bytes[i] == b'\'' && bytes[i-1].is_ascii_alphabetic()
+                    && bytes.get(i+1).is_some_and(u8::is_ascii_alphabetic) {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            if i-start >= 2 {
+                if written != 0 { output[written] = b' '; written += 1; }
+                output[written..written+i-start].copy_from_slice(&bytes[start..i]);
+                written += i-start;
+            }
+            continue;
+        }
+        let c=bytes[i];
+        if !matches!(c,b' '|b'\t'|b'\r'|b'\n'|b'.'|b','|b'!'|b'?'|b';'|b':'|b'"'|b'\''|b'('|b')') { return None; }
+        if !c.is_ascii_whitespace() && i>0 && bytes[i-1].is_ascii_alphanumeric() && bytes.get(i+1).is_some_and(u8::is_ascii_alphanumeric) {
+            return None;
+        }
+        i+=1;
+    }
+    Some(written)
+}
+
+/// # Safety
+/// Input and output must be readable/writable disjoint buffers of length len.
+#[no_mangle]
+pub unsafe extern "C" fn zhiyuan_ascii_index_tokens(data:*const u8,len:usize,out:*mut u8)->usize {
+    if len==0 { return 0; }
+    if data.is_null()||out.is_null()||len>64*1024*1024 {return usize::MAX;}
+    let bytes=unsafe{std::slice::from_raw_parts(data,len)};
+    let output=unsafe{std::slice::from_raw_parts_mut(out,len)};
+    ascii_index_tokens(bytes,output).unwrap_or(usize::MAX)
+}
+#[cfg(test)]
+#[test]
+fn ascii_tokens_preserve_word_boundaries() {
+    let text=b"mara, don't go. a 1 22 a'b'c";
+    let mut out=vec![0;text.len()];
+    let count=ascii_index_tokens(text,&mut out).unwrap();
+    assert_eq!(&out[..count],b"mara don't go 22 a'b'c");
+    assert_eq!(ascii_index_tokens(b"1.2",&mut out),None);
+    assert_eq!(ascii_index_tokens(b"a-b",&mut out),None);
+}

@@ -9,14 +9,14 @@ import { isApiKeyOptionalForEndpoint } from "./llm-endpoint-auth.js";
 
 export { GLOBAL_CONFIG_DIR, GLOBAL_ENV_PATH, isApiKeyOptionalForEndpoint };
 
-export async function loadProjectConfig(
+export async function loadProjectConfigSnapshot(
   root: string,
   options?: {
     readonly requireApiKey?: boolean;
     readonly cli?: LLMConfigCliOverrides;
     readonly consumer?: LLMConsumer;
   },
-): Promise<ProjectConfig> {
+): Promise<{ readonly config: ProjectConfig; readonly languageExplicit: boolean }> {
   const envLayers = await loadLLMEnvLayers(root);
   const result = await resolveEffectiveLLMConfig({
     consumer: options?.consumer ?? "cli",
@@ -25,5 +25,9 @@ export async function loadProjectConfig(
     cli: options?.cli,
     requireApiKey: options?.requireApiKey,
   });
-  return result.config;
+  return {config:result.config,languageExplicit:result.languageExplicit};
+}
+
+export async function loadProjectConfig(root: string, options?: Parameters<typeof loadProjectConfigSnapshot>[1]): Promise<ProjectConfig> {
+  return (await loadProjectConfigSnapshot(root,options)).config;
 }

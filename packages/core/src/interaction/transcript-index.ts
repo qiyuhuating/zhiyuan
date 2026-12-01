@@ -3,7 +3,7 @@ import { mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 
-export function transcriptIndexPath(root: string, sessionId: string, kind: "sequence" | "window"): string {
+export function transcriptIndexPath(root: string, sessionId: string, kind: "sequence" | "window" | "summary"): string {
   return join(root, ".inkos", "transcript-index", createHash("sha256").update(sessionId).digest("hex") + "." + kind + ".json");
 }
 
@@ -61,5 +61,5 @@ export const sequenceIndexSchema = z.object({
 });
 
 export async function removeTranscriptIndexes(root: string, sessionId: string): Promise<void> {
-  await Promise.all((["sequence","window"] as const).map(kind=>rm(transcriptIndexPath(root,sessionId,kind),{force:true})));
+  await Promise.all((["sequence","window","summary"] as const).map(kind=>rm(transcriptIndexPath(root,sessionId,kind),{force:true})));
 }

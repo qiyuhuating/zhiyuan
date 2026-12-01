@@ -82,3 +82,42 @@ it("enforces the goal deadline and rejects cancellation of an unresolved in-flig
     expect(()=>store.cancel(other.id)).toThrow();
   } finally {store.close();}
 });
+
+it("prioritizes ready tasks, isolates writes, and requires fresh approval for dynamic nodes",()=>{
+  const store=new GoalStore(":memory:");
+  try{
+    const original={...plan([
+      {...node("low"),priority:0},
+      {...node("high"),priority:10},
+      {...node("write",["high","low"]),risk:"recoverable-write" as const,priority:20},
+    ]),sessionId:"session-one"};
+    const draft=store.create(original);
+    expect(store.list("session-one")).toHaveLength(1);
+    expect(store.list("session-other")).toHaveLength(0);
+    expect(store.claimNext(original.id)).toBeUndefined();
+    store.approve(original.id,Date.now(),draft.plan);
+    const high=store.claimNext(original.id,Date.now(),2)!;
+    const low=store.claimNext(original.id,Date.now(),2)!;
+    expect([high.node.id,low.node.id]).toEqual(["high","low"]);
+    expect(store.claimNext(original.id,Date.now(),2)).toBeUndefined();
+    store.requestPause(original.id);
+    expect(store.claimNext(original.id,Date.now(),2)).toBeUndefined();
+    expect(()=>store.appendDraftNodes(original.id,[node("new",["write"])],"session-one")).toThrow();
+    for(const claim of [high,low]){
+      store.recordReceipt(original.id,claim.node.id,claim.attemptId,{episodeId:claim.episodeId,actionExecutionId:"action-"+claim.node.id,summary:"Read",artifacts:[]});
+      store.commit(original.id,claim.node.id,claim.attemptId,"Verified");
+    }
+    const extended=store.appendDraftNodes(original.id,[node("new",["write"])],"session-one");
+    expect(extended.status).toBe("draft");
+    expect(extended.tasks.filter(task=>task.status==="committed")).toHaveLength(2);
+    expect(()=>store.approve(original.id,Date.now(),draft.plan)).toThrow(/Plan changed/);
+    expect(store.claimNext(original.id)).toBeUndefined();
+    store.approve(original.id,Date.now(),extended.plan);
+    const write=store.claimNext(original.id,Date.now(),2)!;
+    expect(write.node.id).toBe("write");
+    expect(store.claimNext(original.id,Date.now(),2)).toBeUndefined();
+    store.recordReceipt(original.id,"write",write.attemptId,{episodeId:write.episodeId,actionExecutionId:"action-write",summary:"Write",artifacts:[]});
+    store.commit(original.id,"write",write.attemptId,"Verified");
+    expect(store.claimNext(original.id,Date.now(),2)?.node.id).toBe("new");
+  }finally{store.close();}
+});

@@ -122,6 +122,23 @@ describe("commitAtomicFileSet", () => {
     } finally { child.kill("SIGKILL"); }
   });
 
+  it("recovers sibling transactions during recursive startup recovery", async () => {
+    const root = await createBookFixture();
+    const journal = async (dir: string, file: string, original: string) => {
+      const transaction = join(dir, ".inkos-file-txn-fixture");
+      await mkdir(join(transaction, "backup"), { recursive: true });
+      await writeFile(join(transaction, "backup", file), original);
+      await writeFile(join(dir, file), "partial");
+      await writeFile(join(transaction, "journal.json"), JSON.stringify({ version: 1, pid: 0, phase: "prepared", entries: [{ path: file, existed: true }] }));
+    };
+    await journal(join(root, "chapters"), "0001_old.md", "chapter");
+    await journal(join(root, "story"), "current_state.md", "state");
+    expect(await recoverAtomicFileSets(root, true)).toBe(2);
+    expect(await readFile(join(root, "chapters", "0001_old.md"), "utf8")).toBe("chapter");
+    expect(await readFile(join(root, "story", "current_state.md"), "utf8")).toBe("state");
+    expect(await recoverAtomicFileSets(root, true)).toBe(0);
+  });
+
   it("rejects overlapping paths before mutation and recovers an older overlapping directory journal", async () => {
     const root=await createBookFixture();
     await expect(commitAtomicFileSet({rootDir:root,writes:[{relativePath:'story/current_state.md',content:'new'}],deletes:['story']})).rejects.toMatchObject({code:'ATOMIC_PATH_OVERLAP'});

@@ -1,3 +1,4 @@
+import { closeStorySearchWorker } from "../retrieval/story-search.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,6 +32,7 @@ it("archives explicitly withdrawn premises, excludes them from future retrieval 
     expect(() => buildRuntimeStateArtifactsFromSnapshot({ snapshot: saved, delta: { ...delta, chapter: 2, hookOps: { ...delta.hookOps, upsert: [{ ...resolved, status: "superseded", notes: "Replace the plan" }] } }, language: "en" })).toThrowError(expect.objectContaining({ code: "HOOK_RESOLVED_HISTORY" }));
     expect((await loadRuntimeStateSnapshot(bookDir)).hooks).toEqual(saved.hooks);
   } finally {
+    await closeStorySearchWorker();
     await rm(bookDir, { recursive: true, force: true });
   }
 });

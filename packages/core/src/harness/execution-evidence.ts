@@ -1,7 +1,8 @@
 import type {WorkProfile, WorkManifest} from "./contracts.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 
-export type ExecutionEvidenceSink = (type: string, payload: Record<string, unknown>) => void;
+export type EvidenceEntry = readonly [type:string,payload:Record<string,unknown>];
+export type ExecutionEvidenceSink = ((type: string, payload: Record<string, unknown>) => void) & {batch?:(entries:readonly EvidenceEntry[])=>void};
 const storage = new AsyncLocalStorage<{sink: ExecutionEvidenceSink; profile?: WorkProfile; work?: WorkManifest | null; baselineWork?: WorkManifest | null; authorRequest?: string}>();
 export function withExecutionEvidence<T>(sink: ExecutionEvidenceSink, task: () => T, profile?: WorkProfile, work?: WorkManifest | null, authorRequest?: string, baselineWork?: WorkManifest | null): T {
   const parent = storage.getStore();
@@ -12,6 +13,13 @@ export function withExecutionEvidence<T>(sink: ExecutionEvidenceSink, task: () =
 }
 export function recordExecutionEvidence(type: string, payload: Record<string, unknown>): void {
   storage.getStore()?.sink(type, payload);
+}
+
+/** All entries describe the same causal boundary; durable sinks may commit once. */
+export function recordExecutionEvidenceBatch(entries:readonly EvidenceEntry[]):void{
+  const sink=storage.getStore()?.sink;
+  if(sink?.batch)sink.batch(entries);
+  else if(sink)for(const [type,payload] of entries)sink(type,payload);
 }
 
 export function currentExecutionProfile(): WorkProfile | undefined { return storage.getStore()?.profile; }

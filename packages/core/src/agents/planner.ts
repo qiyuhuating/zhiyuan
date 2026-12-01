@@ -1,3 +1,4 @@
+import { proseTail } from "../utils/prose-memory.js";
 import { writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { BaseAgent } from "./base.js";
@@ -18,6 +19,9 @@ import {
   getPlannerMemoSystemPrompt,
 } from "./planner-prompts.js";
 import { ComposerAgent } from "./composer.js";
+import {loadRuntimeStateSnapshot} from "../state/runtime-state-store.js";
+import {assertPreexistingKnowledge} from "../state/epistemic-ledger.js";
+import type {EpistemicRecord} from "../models/runtime-state.js";
 
 export interface PlanChapterInput {
   readonly book: BookConfig;
@@ -75,7 +79,7 @@ export class PlannerAgent extends BaseAgent {
             {
               source: `runtime/previous_chapter#${input.chapterNumber - 1}`,
               reason: "Previous chapter text required for chapter transition planning.",
-              excerpt: seedMaterials.previousEndingExcerpt,
+              excerpt: proseTail(seedMaterials.previousEndingExcerpt,Math.min(2400,Math.max(128,Math.floor((this.ctx.client._piModel?.contextWindow??32000)/12)))),
               protection: "protected",
             },
           ],
@@ -93,6 +97,7 @@ export class PlannerAgent extends BaseAgent {
       currentInstruction: input.externalContext,
       language: input.book.language,
       lengthSpec,
+      epistemicRecords:(await loadRuntimeStateSnapshot(input.bookDir)).currentState.epistemic??[],
     });
 
     const intent = ChapterIntentSchema.parse({
@@ -123,6 +128,7 @@ export class PlannerAgent extends BaseAgent {
     readonly currentInstruction?: string;
     readonly language?: "zh" | "en";
     readonly lengthSpec: LengthSpec;
+    readonly epistemicRecords?:readonly EpistemicRecord[];
   }): Promise<ChapterMemo> {
     const language = input.language ?? "zh";
 
@@ -149,6 +155,10 @@ export class PlannerAgent extends BaseAgent {
         label: "Submit chapter memo",
         description: "Submit a concise provisional orientation for the next chapter; leave unprescribed events open.",
         parameters: ChapterMemoToolSchema,
+        validate:value=>{
+          assertPreexistingKnowledge(input.epistemicRecords??[],input.chapterNumber-1,value.preexistingKnowledge);
+          return value;
+        },
       },
       { temperature: 0.7, maxTokens: Math.min(8192, this.ctx.client.defaults.maxTokens) },
     );
@@ -157,6 +167,7 @@ export class PlannerAgent extends BaseAgent {
       goal: result.goal,
       body: result.body,
       threadRefs: result.threadRefs,
+      preexistingKnowledge:result.preexistingKnowledge,
     });
   }
 
