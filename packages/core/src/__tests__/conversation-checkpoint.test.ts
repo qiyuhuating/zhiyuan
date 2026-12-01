@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { mkdtemp, rm, writeFile, readdir } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, readdir, readFile, stat } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConversationCheckpointStore } from "../harness/conversation-checkpoint.js";
@@ -12,6 +14,34 @@ import { estimateTextTokens } from "../llm/provider.js";
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 
 describe("durable conversation checkpoint", () => {
+  it("recovers large summaries within bounded disk and decoding budgets", async () => {
+    const root = await mkdtemp(join(tmpdir(), "zhiyuan-checkpoint-"));
+    try {
+      const store = new ConversationCheckpointStore(root, "session", "model-a");
+      const checkpoint = { count: 3, digest: "a".repeat(64), summary: "保留作者约束。\n".repeat(10_000) };
+      expect(Buffer.byteLength(checkpoint.summary)).toBeGreaterThan(128 * 1024);
+      expect(await store.save(checkpoint)).toBe(true);
+      const dir = join(root, ".inkos", "conversation-checkpoints");
+      const [file] = await readdir(dir);
+      const path = join(dir, file!);
+      expect((await stat(path)).size).toBeLessThanOrEqual(128 * 1024);
+      const reopened = new ConversationCheckpointStore(root, "session", "model-a");
+      expect(await reopened.load()).toEqual(checkpoint);
+      expect(await new ConversationCheckpointStore(root, "session", "model-b").load()).toBeUndefined();
+      for (const summary of ["x".repeat(1024 * 1024), randomBytes(180 * 1024).toString("base64")]) {
+        expect(await store.save({ ...checkpoint, summary })).toBe(false);
+        expect(await reopened.load()).toEqual(checkpoint);
+      }
+      const stored = JSON.parse(await readFile(path, "utf8"));
+      for (const payload of [Buffer.from("invalid gzip"), gzipSync(Buffer.alloc(1024 * 1024 + 1))]) {
+        await writeFile(path, JSON.stringify({ ...stored, gzip: payload.toString("base64") }));
+        expect(await reopened.load()).toBeUndefined();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("reuses a validated prefix across independently created transforms, invalidates changed history and model identity", async () => {
     const root = await mkdtemp(join(tmpdir(),"inkos-checkpoint-"));
     try {
