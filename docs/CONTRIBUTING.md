@@ -3,14 +3,14 @@
 ## Setup
 
 ```bash
-git clone https://github.com/Narcooo/inkos.git
-cd inkos
+git clone https://github.com/qiyuhuating/zhiyuan.git
+cd zhiyuan
 pnpm install
 pnpm build
 pnpm test
 ```
 
-Node ≥ 20, pnpm ≥ 9.
+Node.js 26 LTS (26.14.0 or later within 26.x), pnpm 9.
 
 ## Project Structure
 
@@ -86,4 +86,4 @@ For features touching the LLM pipeline, mock the LLM calls — don't make real A
 
 ## Questions?
 
-Open an issue or check existing ones: https://github.com/Narcooo/inkos/issues
+Open an issue or check existing ones: https://github.com/qiyuhuating/zhiyuan/issues

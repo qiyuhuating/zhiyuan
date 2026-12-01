@@ -32,7 +32,7 @@ describe("CLI mini-flows", () => {
     }).toEqual({
       provider: "anthropic",
       worksDirectory: true,
-      nodeVersion: "22",
+      nodeVersion: "26.14.0",
     });
   });
 

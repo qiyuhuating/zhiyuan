@@ -35,7 +35,7 @@ import type {
   ReferenceSectionSelectionRequest,
 } from "../references/reference-context.js";
 import { Type } from "@sinclair/typebox";
-import { loadRuntimeStateSnapshot } from "../state/runtime-state-store.js";
+import { loadRuntimeStateSnapshotForContext } from "../state/runtime-state-store.js";
 import { HookDependencyIndex } from "../state/hook-graph.js";
 import type { HookRecord } from "../models/runtime-state.js";
 import { recordExecutionEvidence } from "../harness/execution-evidence.js";
@@ -688,7 +688,7 @@ async function prepareChapterContext(storyDir: string, plan: PlanChapterOutput,a
       maybeContextSource(storyDir, "parent_canon.md", "Preserve parent canon constraints for governed continuation or fanfic writing.", "protected"),
       maybeContextSource(storyDir, "fanfic_canon.md", "Preserve extracted fanfic canon constraints for governed writing.", "protected"),
     ]),
-    loadRuntimeStateSnapshot(dirname(storyDir)),
+    loadRuntimeStateSnapshotForContext(dirname(storyDir)),
     readFileOrDefault(join(storyDir, "outline/story_frame.md")),
     readFileOrDefault(join(storyDir, "outline/volume_map.md")),
     readRoleCardCandidates(storyDir),
@@ -839,7 +839,7 @@ async function collectSelectedContext(
     };
 }
 
-function currentStateCandidates(snapshot: Awaited<ReturnType<typeof loadRuntimeStateSnapshot>>) {
+function currentStateCandidates(snapshot: Awaited<ReturnType<typeof loadRuntimeStateSnapshotForContext>>) {
   const identities = new Map(snapshot.currentState.entities?.map(entity => [entity.id, entity]) ?? []);
   const aliasesById=new Map<string,string>();
   const nameOwners=new Map<string,string>();

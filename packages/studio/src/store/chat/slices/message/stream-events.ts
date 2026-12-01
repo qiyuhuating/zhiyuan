@@ -162,14 +162,25 @@ export function updateLatestRunningToolMessage(
 export function createStreamTextDeltaBatcher(
   flushDeltas: (deltas: StreamTextDelta[]) => void,
   delayMs = STREAM_TEXT_FLUSH_MS,
+  publishFirst = false,
+  frameAligned = false,
 ): { enqueue: (delta: StreamTextDelta) => void; flush: () => void; cancel:()=>void } {
+  // First visible content should not pay the steady-state batching delay.
+  // Keep the first thinking delta and first answer delta independent.
+  const started = new Set<StreamTextDelta["kind"]>();
   let pending: StreamTextDelta[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let frame: number | null = null;
 
   const clearTimer = () => {
-    if (timer === null) return;
-    clearTimeout(timer);
-    timer = null;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (frame !== null) {
+      globalThis.cancelAnimationFrame(frame);
+      frame = null;
+    }
   };
 
   const flush = () => {
@@ -182,13 +193,24 @@ export function createStreamTextDeltaBatcher(
 
   const schedule = () => {
     if (timer !== null) return;
+    if (frameAligned && typeof globalThis.requestAnimationFrame === "function" &&
+        typeof globalThis.cancelAnimationFrame === "function" && globalThis.document?.visibilityState !== "hidden") {
+      frame = globalThis.requestAnimationFrame(flush);
+    }
+    // Keep progress bounded when the host suspends rendering.
     timer = setTimeout(flush, delayMs);
   };
 
   return {
     enqueue(delta) {
+      if (!delta.text) return;
       pending.push(delta);
-      schedule();
+      if (publishFirst && !started.has(delta.kind)) {
+        started.add(delta.kind);
+        flush();
+      } else {
+        schedule();
+      }
     },
     flush,
     cancel(){clearTimer();pending=[];},
@@ -269,7 +291,7 @@ export function attachSessionStreamListeners({
         return { messages: replaceLast(messages, { ...stream, ...flat, parts }) };
       }),
     }));
-  });
+  }, STREAM_TEXT_FLUSH_MS, true, true);
 
   const flushTextDeltas = () => textDeltaBatcher.flush();
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback, useState } from "react";
+import { useEffect, useRef, useCallback, useState, useMemo } from "react";
 import { subscribeStudioEvents, type StudioEventStream } from "../lib/studio-events";
 
 export interface SSEMessage {
@@ -123,5 +123,5 @@ export function useSSE(url = "/api/v1/events") {
 
   const clear = useCallback(() => setMessages([]), []);
 
-  return { messages, connected, clear };
+  return useMemo(() => ({ messages, connected, clear }), [messages, connected, clear]);
 }

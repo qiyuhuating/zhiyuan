@@ -1,4 +1,4 @@
-import { closeStorySearchWorker, withStorySearchIndexReleased, searchStoryRanks } from "../retrieval/story-search.js";
+import { closeStorySearchWorker, withStorySearchIndexReleased, searchStoryRanks, prepareStoryCorpus, searchPreparedStoryRanks } from "../retrieval/story-search.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +30,80 @@ it("matches the original lexical index across updates and concurrent independent
     try { external.replaceScope("two",[document("two","other","wrong")]); } finally { external.close(); }
     expect(await searchStoryRanks(b)).toEqual(actualB);
   } finally { await closeStorySearchWorker(); await rm(root,{recursive:true,force:true}); }
+});
+
+it("invalidates cached BM25 ranks after local and external writes to another scope", async () => {
+  const root = await mkdtemp(join(tmpdir(), "story-rank-cache-"));
+  const path = join(root,"memory.db");
+  const doc = (scope: string, id: string, body: string): SearchDocument => ({scope,id,kind:"fact",source:id,title:"clue",body});
+  const req = {path,scope:"one",query:"compass",documents:[doc("one","a","amber compass"),doc("one","b","silver compass")]};
+  try {
+    const first = await searchStoryRanks(req);
+    expect(await searchStoryRanks(req)).toEqual(first);
+    const other = {path,scope:"two",query:"compass",documents:Array.from({length:8},(_,i)=>doc("two","c"+i,"a distant mountain"))};
+    await searchStoryRanks(other);
+    const local = await searchStoryRanks(req);
+    expect(local).not.toEqual(first);
+    const db = new LocalSearchIndex(path);
+    try {
+      expect(local).toEqual(db.searchRanks(req.query,{scope:req.scope,limit:200}));
+      db.replaceScope("two",other.documents.map(d=>({...d,body:"compass compass compass compass compass"})));
+      const external = await searchStoryRanks(req);
+      expect(external).not.toEqual(local);
+      expect(external).toEqual(db.searchRanks(req.query,{scope:req.scope,limit:200}));
+    } finally { db.close(); }
+  } finally { await closeStorySearchWorker(); await rm(root,{recursive:true,force:true}); }
+});
+
+it("reuses a private prepared corpus and restores it after external invalidation", async () => {
+  const root=await mkdtemp(join(tmpdir(),"story-prepared-"));
+  const path=join(root,"memory.db"),scope="book";
+  const doc={id:"one",scope,kind:"fact",source:"one",title:"Compass",body:"amber compass",metadata:{chapter:1}};
+  try{
+    const corpus=prepareStoryCorpus([doc]);
+    const request={path,scope,query:"amber compass",corpus};
+    const first=await searchPreparedStoryRanks(request);
+    expect(first).toHaveLength(1);
+    doc.body="changed";
+    doc.metadata.chapter=99;
+    expect(await searchPreparedStoryRanks(request)).toEqual(first);
+    const external=new LocalSearchIndex(path);
+    try{external.replaceScope(scope,[]);}finally{external.close();}
+    expect(await searchPreparedStoryRanks(request)).toEqual(first);
+    expect(await searchStoryRanks({path,scope,query:"amber",documents:[doc]})).toEqual([]);
+    expect(await searchPreparedStoryRanks(request)).toEqual(first);
+  }finally{await closeStorySearchWorker();await rm(root,{recursive:true,force:true});}
+});
+
+it("does not expose the retained native ranks to caller mutation",async()=>{
+  const root=await mkdtemp(join(tmpdir(),"story-rank-token-"));
+  const req={path:join(root,"memory.db"),scope:"book",query:"compass",documents:[{id:"one",scope:"book",kind:"fact",source:"one",title:"Compass",body:"amber compass"}]};
+  try{
+    const first=await searchStoryRanks(req);
+    const expected=first.map(rank=>({...rank}));
+    first[0]!.score=999;
+    first.push({id:"fake",score:1000});
+    const second=await searchStoryRanks(req);
+    expect(second).toEqual(expected);
+    second[0]!.id="changed";
+    expect(await searchStoryRanks(req)).toEqual(expected);
+  }finally{await closeStorySearchWorker();await rm(root,{recursive:true,force:true});}
+});
+
+it("invalidates an exact-source cache when the caller mutates an existing document",async()=>{
+  const root=await mkdtemp(join(tmpdir(),"story-source-cache-"));
+  const path=join(root,"memory.db"),scope="book";
+  const doc={id:"one",scope,kind:"fact",source:"one",title:"线索",body:"青铜罗盘",metadata:{chapter:1}};
+  const req={path,scope,query:"罗盘",documents:[doc]};
+  try{
+    expect(await searchStoryRanks(req)).toHaveLength(1);
+    expect(await searchStoryRanks(req)).toHaveLength(1);
+    doc.body="旧书信";doc.metadata.chapter=2;
+    expect(await searchStoryRanks(req)).toEqual([]);
+    const index=new LocalSearchIndex(path);
+    try{expect(index.search("书信",{scope})[0]?.metadata).toEqual({chapter:2});}finally{index.close();}
+    await expect(searchStoryRanks({...req,documents:[doc,doc]})).rejects.toThrow("Duplicate");
+  }finally{await closeStorySearchWorker();await rm(root,{recursive:true,force:true});}
 });
 
 it("releases Windows file handles during reset and rebuilds the corpus",async()=>{

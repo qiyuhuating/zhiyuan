@@ -1,5 +1,6 @@
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { NODE_PIN_VERSION } from "./runtime-requirements.js";
 
 export interface ProjectBootstrapOptions {
   readonly language?: "zh" | "en";
@@ -146,8 +147,8 @@ export async function initializeProjectDirectory(
   await Promise.all([
     writeMaybe(join(projectDir, ".env"), buildProjectEnvTemplate(globalConfigured), overwriteSupportFiles),
     ensureProjectGitignore(projectDir),
-    writeMaybe(join(projectDir, ".nvmrc"), "22\n", overwriteSupportFiles),
-    writeMaybe(join(projectDir, ".node-version"), "22\n", overwriteSupportFiles),
+    writeMaybe(join(projectDir, ".nvmrc"), `${NODE_PIN_VERSION}\n`, overwriteSupportFiles),
+    writeMaybe(join(projectDir, ".node-version"), `${NODE_PIN_VERSION}\n`, overwriteSupportFiles),
   ]);
 }
 

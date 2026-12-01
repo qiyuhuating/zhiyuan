@@ -198,12 +198,19 @@ async function fixture(rejectRevision:boolean,planningMode?:"memo"|"discovery",r
       const secondWriter=calls.filter(c=>c.tool==="submit_chapter_draft")[1]!;
       expect(calls.indexOf(secondWriter)).toBeGreaterThan(calls.indexOf(secondMemo));
     }
+    const bindingRule = "Mara must never reveal the safe combination.";
+    await writeFile(join(bookDir, "story", "book_rules.md"), bindingRule);
+    const reviewStart = calls.length;
     const range=await pipeline.reviewChapters(id,1,2);
+    const continuityReviews = calls.slice(reviewStart).filter(call => call.tool === "submit_chapter_review");
+    expect(continuityReviews).toHaveLength(2);
+    for (const review of continuityReviews) expect(JSON.stringify(review.messages)).toContain(bindingRule);
     expect(range.editorialStatus).toBe("needs_revision");
     expect((await state.loadChapterIndex(id)).map(c=>c.editorialStatus)).toEqual(["needs_revision","needs_revision"]);
     expect(await Promise.all(files.map(f=>readFile(join(bookDir,"chapters",f),"utf8")))).toEqual(before);
     const literary=calls.find(c=>c.tool==="submit_literary_review")!;
     const rangeInput=JSON.parse(literary.messages.filter(m=>m.role==="user").at(-1)!.content);
+    expect(rangeInput.brief.authorDirection).toContain(bindingRule);
     expect(rangeInput.sources.map((x:{sourceId:string})=>x.sourceId)).toEqual(["chapter-1","chapter-2"]);
     const writer=calls.find(c=>c.tool==="submit_chapter_draft")!;
     const settler=calls.find(c=>c.tool==="submit_runtime_state_delta")!;

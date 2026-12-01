@@ -412,6 +412,26 @@ describe("chat message actions", () => {
     expect(store.getState().resolvedProposals).toEqual({ "proposal-1": "confirmed" });
   });
 
+  it("coalesces concurrent ordinary detail reads, but lets reconciliation supersede them", async () => {
+    const store = createTestStore();
+    const sessionId = "coalesced-detail";
+    let complete!: (value: unknown) => void;
+    fetchJson.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    const first = store.getState().loadSessionDetail(sessionId);
+    const second = store.getState().loadSessionDetail(sessionId);
+    expect(first).toBe(second);
+    expect(fetchJson).toHaveBeenCalledTimes(1);
+    const snapshot = { session: { sessionId, bookId: null, sessionKind: "chat" as const,
+      messages: [{ role: "user" as const, content: "New", timestamp: 2 }] }, chatRequest: null };
+    expect(await store.getState().loadSessionDetail(sessionId, true, snapshot)).toBe(true);
+    complete({ session: { ...snapshot.session, messages: [{ role: "user", content: "Old", timestamp: 1 }] } });
+    expect(await first).toBe(false);
+    expect(store.getState().sessions[sessionId]?.messages[0]?.content).toBe("New");
+    fetchJson.mockResolvedValueOnce(snapshot);
+    expect(await store.getState().loadSessionDetail(sessionId)).toBe(true);
+    expect(fetchJson).toHaveBeenCalledTimes(2);
+  });
+
   it("does not replace an active local stream while session detail is loading", async () => {
     const store = createTestStore();
     const sessionId = store.getState().createDraftSession(null, "short");

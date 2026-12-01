@@ -1,4 +1,3 @@
-import { withStorySearchIndexReleased } from "../retrieval/story-search.js";
 import { ownsWorkMutation } from "../utils/work-mutation-scope.js";
 import { readFile, writeFile, mkdir, readdir, rm, stat, unlink, open } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -6,6 +5,7 @@ import { join, resolve } from "node:path";
 import { BookConfigSchema, type BookConfig } from "../models/book.js";
 import { ChapterMetaSchema, type ChapterMeta } from "../models/chapter.js";
 import { resolveDurableStoryProgress } from "./state-bootstrap.js";
+export { LibraryProgressProjection } from "./library-progress-projection.js";
 import {
   createWorkManifest,
   listWorkManifests,
@@ -13,7 +13,6 @@ import {
   saveWorkManifest,
   workDirectory,
 } from "../harness/work-store.js";
-import { syncWorkSourceArtifacts } from "../harness/source-sync.js";
 import { commitAtomicFileSet } from "../utils/atomic-file-set.js";
 
 const BOOK_LOCK_HEARTBEAT_MS = 30_000;
@@ -405,6 +404,7 @@ export class StateManager {
         },
       }));
     }
+    const { syncWorkSourceArtifacts } = await import("../harness/source-sync.js");
     await syncWorkSourceArtifacts({ projectRoot: this.projectRoot, workId: bookId, updatedAt: config.updatedAt, accept: true, acceptPaths: ["source/book.json"] });
   }
 
@@ -664,6 +664,7 @@ export class StateManager {
     for (const file of ["memory.db", "memory.db-shm", "memory.db-wal"]) {
       deletes.add(join("story", file));
     }
+    const { withStorySearchIndexReleased } = await import("../retrieval/story-search.js");
     await withStorySearchIndexReleased(join(bookDir,"story","memory.db"),()=>commitAtomicFileSet({
       rootDir: bookDir,
       writes: [

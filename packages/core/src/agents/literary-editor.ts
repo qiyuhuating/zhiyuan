@@ -17,7 +17,7 @@ export interface LiteraryBrief {
 }
 export function createLiteraryBrief(genre:string,language:"zh"|"en",context:ContextPackage,styleGuide:string):LiteraryBrief {
   const entries=context.selectedContext;
-  const authorDirection=[currentExecutionAuthorRequest(),...entries.filter(e=>e.source==="story/author_intent.md"||e.source==="story/current_focus.md").map(e=>e.excerpt)].filter(Boolean).join("\n\n");
+  const authorDirection=[currentExecutionAuthorRequest(),...entries.filter(e=>e.source==="story/book_rules.md"||e.source==="story/author_intent.md"||e.source==="story/current_focus.md").map(e=>e.excerpt)].filter(Boolean).join("\n\n");
   const voiceAndCanon=[styleGuide,...entries.filter(e=>e.source.startsWith("story/roles/")||e.source.startsWith("story/fanfic_canon")||e.source.startsWith("story/parent_canon")).map(e=>e.excerpt)].filter(Boolean).join("\n\n");
   const previousProse=entries.filter(e=>e.source.startsWith("runtime/previous_chapter")).map(e=>e.excerpt).filter(Boolean).join("\n\n");
   return {genre,language,authorDirection,voiceAndCanon,previousProse};

@@ -5,11 +5,16 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { enableCompileCache } from "node:module";
 
+const traceStart = performance.now();
+const trace = stage => { if (process.env.ZHIYUAN_STARTUP_TRACE) console.error(`STARTUP_TRACE sidecar pid=${process.pid} stage=${stage} ms=${(performance.now()-traceStart).toFixed(3)}`); };
 const resource = dirname(fileURLToPath(import.meta.url));
 const [data, requestedProject] = process.argv.slice(2);
 if (!data || !isAbsolute(data)) throw Error("Desktop data path is required.");
 const prepareOnly = requestedProject === "--prepare-runtime";
+// Node manages version-specific cache entries. Correctness never depends on a cache hit.
+if (!prepareOnly) enableCompileCache(join(data, "module-cache"));
 const abort = new AbortController();
 let server;
 if (!prepareOnly) {
@@ -61,7 +66,7 @@ async function prepareRuntime() {
     exists(join(target, ".ready")),
     exists(join(target, "dist", "project-bootstrap.js")),
     exists(join(studioApi, "server.js")),
-    exists(join(studioApi, "desktop-server.js")),
+    exists(join(studioApi, "desktop-server.bundle.js")),
     exists(join(studioApi, "desktop-api.js")),
   ])).every(Boolean)) return target;
   await mkdir(cache, { recursive: true });
@@ -106,6 +111,7 @@ async function prepareRuntime() {
 
 try {
   const app = await prepareRuntime();
+  trace("runtime-prepared");
   if (prepareOnly) {
     process.stdout.write("ZHIYUAN_RUNTIME_PREPARED\n");
     process.exit(0);
@@ -116,8 +122,9 @@ try {
   const [created, { startDesktopStudioServer }] = await Promise.all([
     import(pathToFileURL(join(app, "dist", "project-bootstrap.js")).href)
       .then(({ ensureProjectDirectoryInitialized }) => ensureProjectDirectoryInitialized(project, { language: "zh" })),
-    import(pathToFileURL(join(studio, "api", "desktop-server.js")).href),
+    import(pathToFileURL(join(studio, "api", "desktop-server.bundle.js")).href),
   ]);
+  trace("project-and-host-loaded");
   const token = randomBytes(32).toString("hex");
   abort.signal.throwIfAborted();
   server = await startDesktopStudioServer(project, 0, {
@@ -127,6 +134,7 @@ try {
   abort.signal.throwIfAborted();
   const address = server.address();
   if (!address || typeof address === "string" || !address.port) throw Error("Desktop Studio did not bind a port.");
+  trace("listener-ready");
   process.stdout.write("ZHIYUAN_READY " + address.port + " " + token + "\n");
 } catch (error) {
   if (!abort.signal.aborted) console.error("Desktop startup failed:", error);

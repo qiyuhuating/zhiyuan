@@ -104,9 +104,130 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
     }));
   };
 
+  const pendingDetails = new Map<string, Promise<boolean>>();
+  const detailTokens = new Map<string, symbol>();
+  const restoreSessionDetail: MessageActions["loadSessionDetail"] = async (sessionId, reconcile = false, snapshot) => {
+    // 草稿会话：磁盘上还没有文件，直接跳过远端拉取。
+    const token = detailTokens.get(sessionId);
+    const existing = get().sessions[sessionId];
+    if (existing?.isDraft) return false;
+    if (!reconcile && existing?.isStreaming && existing.stream) return false;
+
+    try {
+      const data = snapshot ?? await fetchJson<SessionResponse>(`/sessions/${sessionId}`);
+      if (!reconcile && !snapshot && detailTokens.get(sessionId) !== token) return false;
+      const current = get().sessions[sessionId];
+      if (current?.isChatStreaming && current.stream !== existing?.stream) return false;
+      const detail = data.session;
+      if (!detail?.sessionId) return false;
+      const detailSessionId = detail.sessionId;
+      const persistedMessages = detail.messages ? deserializeMessages(detail.messages) : [];
+      const task = data.task;
+      const taskRunning = task?.execution.status === "running" || task?.execution.status === "processing";
+      const chatRunning = data.chatRequest?.status === "running";
+      const isRunning = taskRunning || chatRunning;
+      let restoredMessages: ReadonlyArray<ReturnType<typeof deserializeMessages>[number]> = persistedMessages;
+      if (task) restoredMessages = mergeTaskExecution(restoredMessages, task.execution);
+      for (const execution of data.chatRequest?.toolExecutions ?? []) {
+        restoredMessages = mergeToolExecution(restoredMessages, execution);
+      }
+      if (!isRunning && data.chatRequest !== undefined) restoredMessages = markRunningToolsFailed(
+        restoredMessages, tr("运行已中断，请从已保存结果继续。", "Execution stopped. Continue from the saved results."), Date.now(),
+      );
+      const failedRequest = data.chatRequest?.status === "failed" ? data.chatRequest : undefined;
+      const failureMessage = failedRequest ? failedRequest.error?.message
+        ?? tr("上次请求未完成，请重试或从已保存结果继续。", "The previous request failed. Retry or continue from the saved results.") : undefined;
+      const failureTimestamp = failedRequest?.completedAt ?? failedRequest?.startedAt;
+      if (failureMessage && failureTimestamp !== undefined) restoredMessages = [...restoredMessages, {
+        role: "assistant", kind: "error", content: failureMessage, timestamp: failureTimestamp,
+      }];
+      const messages = restoredMessages;
+      const restoredResolutions = deriveResolvedProposals(messages);
+
+      set((state) => {
+        const runtime = state.sessions[detailSessionId];
+        const nextBookId = detail.bookId === undefined ? runtime?.bookId ?? null : detail.bookId;
+        const baseMessages = !reconcile && runtime?.messages.length && !failedRequest ? runtime.messages : messages;
+        const nextMessages = task ? mergeTaskExecution(baseMessages, task.execution) : baseMessages;
+        return {
+          sessions: {
+            ...state.sessions,
+            [detailSessionId]: {
+              ...(runtime ?? createSessionRuntime({
+                sessionId: detailSessionId,
+                bookId: nextBookId,
+                sessionKind: detail.sessionKind,
+                profileId: detail.profileId,
+                workId: detail.workId,
+                proposalAction: detail.proposalAction,
+                playMode: detail.playMode,
+                modelOverride: detail.modelOverride,
+                title: detail.title ?? null,
+              })),
+              bookId: nextBookId,
+              sessionKind: detail.sessionKind ?? runtime?.sessionKind,
+              profileId: detail.profileId ?? runtime?.profileId,
+              workId: detail.workId ?? runtime?.workId,
+              proposalAction: detail.proposalAction ?? runtime?.proposalAction,
+              playMode: detail.playMode ?? runtime?.playMode,
+              modelOverride: detail.modelOverride ?? runtime?.modelOverride,
+              serviceOverride: detail.serviceOverride ?? runtime?.serviceOverride,
+              title: detail.title ?? runtime?.title ?? null,
+              messages: nextMessages,
+              isStreaming: isRunning,
+              isChatStreaming: chatRunning,
+              detachedChatRequestId: chatRunning ? data.chatRequest!.requestId : undefined,
+              ...(failedRequest ? {
+                lastFailedSend: failedRequest.retry ?? runtime?.lastFailedSend,
+                lastError: failureMessage,
+              } : {}),
+              ...(data.chatRequest?.status === "completed" || data.chatRequest?.status === "cancelled"
+                ? { lastFailedSend: undefined, lastError: null } : {}),
+            },
+          },
+          sessionIdsByBook: {
+            ...state.sessionIdsByBook,
+            [bookKey(nextBookId)]: mergeSessionIds(
+              state.sessionIdsByBook[bookKey(nextBookId)],
+              [detailSessionId],
+            ),
+          },
+          resolvedProposals: {
+            ...state.resolvedProposals,
+            ...restoredResolutions,
+          },
+        };
+      });
+
+      if (isRunning) {
+        const current = get().sessions[detailSessionId];
+        if (current?.stream) return true;
+        const streamEs = subscribeStudioEvents(`/api/v1/events?sessionId=${encodeURIComponent(detailSessionId)}`);
+        set((state) => ({
+          sessions: updateSession(state.sessions, detailSessionId, () => ({ stream: streamEs, isStreaming: true })),
+        }));
+        attachSessionStreamListeners({
+          sessionId: detailSessionId,
+          streamTs: data.chatRequest?.startedAt ?? task!.execution.startedAt,
+          sourceRequestId: data.chatRequest?.requestId,
+          streamEs,
+          set,
+          get,
+        });
+      } else if (reconcile) {
+        get().sessions[detailSessionId]?.stream?.close();
+        set(state => ({ sessions: updateSession(state.sessions, detailSessionId, () => ({ stream: null })) }));
+      }
+      return true;
+    } catch {
+      // Retain the server-owned round while connectivity is unavailable.
+      return false;
+    }
+  };
+
   return {
     activateSession: (sessionId) => {
-      set({ activeSessionId: sessionId });
+      if (get().activeSessionId !== sessionId) set({ activeSessionId: sessionId });
     },
 
   setSessionPlayMode: (sessionId, playMode) => {
@@ -427,121 +548,24 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
     }));
   },
 
-  loadSessionDetail: async (sessionId, reconcile = false, snapshot) => {
-    // 草稿会话：磁盘上还没有文件，直接跳过远端拉取。
-    const existing = get().sessions[sessionId];
-    if (existing?.isDraft) return false;
-    if (!reconcile && existing?.isStreaming && existing.stream) return false;
-
-    try {
-      const data = snapshot ?? await fetchJson<SessionResponse>(`/sessions/${sessionId}`);
-      const current = get().sessions[sessionId];
-      if (current?.isChatStreaming && current.stream !== existing?.stream) return false;
-      const detail = data.session;
-      if (!detail?.sessionId) return false;
-      const detailSessionId = detail.sessionId;
-      const persistedMessages = detail.messages ? deserializeMessages(detail.messages) : [];
-      const task = data.task;
-      const taskRunning = task?.execution.status === "running" || task?.execution.status === "processing";
-      const chatRunning = data.chatRequest?.status === "running";
-      const isRunning = taskRunning || chatRunning;
-      let restoredMessages: ReadonlyArray<ReturnType<typeof deserializeMessages>[number]> = persistedMessages;
-      if (task) restoredMessages = mergeTaskExecution(restoredMessages, task.execution);
-      for (const execution of data.chatRequest?.toolExecutions ?? []) {
-        restoredMessages = mergeToolExecution(restoredMessages, execution);
-      }
-      if (!isRunning && data.chatRequest !== undefined) restoredMessages = markRunningToolsFailed(
-        restoredMessages, tr("运行已中断，请从已保存结果继续。", "Execution stopped. Continue from the saved results."), Date.now(),
-      );
-      const failedRequest = data.chatRequest?.status === "failed" ? data.chatRequest : undefined;
-      const failureMessage = failedRequest ? failedRequest.error?.message
-        ?? tr("上次请求未完成，请重试或从已保存结果继续。", "The previous request failed. Retry or continue from the saved results.") : undefined;
-      const failureTimestamp = failedRequest?.completedAt ?? failedRequest?.startedAt;
-      if (failureMessage && failureTimestamp !== undefined) restoredMessages = [...restoredMessages, {
-        role: "assistant", kind: "error", content: failureMessage, timestamp: failureTimestamp,
-      }];
-      const messages = restoredMessages;
-      const restoredResolutions = deriveResolvedProposals(messages);
-
-      set((state) => {
-        const runtime = state.sessions[detailSessionId];
-        const nextBookId = detail.bookId === undefined ? runtime?.bookId ?? null : detail.bookId;
-        const baseMessages = !reconcile && runtime?.messages.length && !failedRequest ? runtime.messages : messages;
-        const nextMessages = task ? mergeTaskExecution(baseMessages, task.execution) : baseMessages;
-        return {
-          sessions: {
-            ...state.sessions,
-            [detailSessionId]: {
-              ...(runtime ?? createSessionRuntime({
-                sessionId: detailSessionId,
-                bookId: nextBookId,
-                sessionKind: detail.sessionKind,
-                profileId: detail.profileId,
-                workId: detail.workId,
-                proposalAction: detail.proposalAction,
-                playMode: detail.playMode,
-                modelOverride: detail.modelOverride,
-                title: detail.title ?? null,
-              })),
-              bookId: nextBookId,
-              sessionKind: detail.sessionKind ?? runtime?.sessionKind,
-              profileId: detail.profileId ?? runtime?.profileId,
-              workId: detail.workId ?? runtime?.workId,
-              proposalAction: detail.proposalAction ?? runtime?.proposalAction,
-              playMode: detail.playMode ?? runtime?.playMode,
-              modelOverride: detail.modelOverride ?? runtime?.modelOverride,
-              serviceOverride: detail.serviceOverride ?? runtime?.serviceOverride,
-              title: detail.title ?? runtime?.title ?? null,
-              messages: nextMessages,
-              isStreaming: isRunning,
-              isChatStreaming: chatRunning,
-              detachedChatRequestId: chatRunning ? data.chatRequest!.requestId : undefined,
-              ...(failedRequest ? {
-                lastFailedSend: failedRequest.retry ?? runtime?.lastFailedSend,
-                lastError: failureMessage,
-              } : {}),
-              ...(data.chatRequest?.status === "completed" || data.chatRequest?.status === "cancelled"
-                ? { lastFailedSend: undefined, lastError: null } : {}),
-            },
-          },
-          sessionIdsByBook: {
-            ...state.sessionIdsByBook,
-            [bookKey(nextBookId)]: mergeSessionIds(
-              state.sessionIdsByBook[bookKey(nextBookId)],
-              [detailSessionId],
-            ),
-          },
-          resolvedProposals: {
-            ...state.resolvedProposals,
-            ...restoredResolutions,
-          },
-        };
-      });
-
-      if (isRunning) {
-        const current = get().sessions[detailSessionId];
-        if (current?.stream) return true;
-        const streamEs = subscribeStudioEvents(`/api/v1/events?sessionId=${encodeURIComponent(detailSessionId)}`);
-        set((state) => ({
-          sessions: updateSession(state.sessions, detailSessionId, () => ({ stream: streamEs, isStreaming: true })),
-        }));
-        attachSessionStreamListeners({
-          sessionId: detailSessionId,
-          streamTs: data.chatRequest?.startedAt ?? task!.execution.startedAt,
-          sourceRequestId: data.chatRequest?.requestId,
-          streamEs,
-          set,
-          get,
-        });
-      } else if (reconcile) {
-        get().sessions[detailSessionId]?.stream?.close();
-        set(state => ({ sessions: updateSession(state.sessions, detailSessionId, () => ({ stream: null })) }));
-      }
-      return true;
-    } catch {
-      // Retain the server-owned round while connectivity is unavailable.
-      return false;
+  loadSessionDetail: (sessionId, reconcile = false, snapshot) => {
+    if (reconcile || snapshot) {
+      pendingDetails.delete(sessionId);
+      detailTokens.delete(sessionId);
+      return restoreSessionDetail(sessionId, reconcile, snapshot);
     }
+    const pending = pendingDetails.get(sessionId);
+    if (pending) return pending;
+    const token = Symbol();
+    detailTokens.set(sessionId, token);
+    const request = restoreSessionDetail(sessionId, false);
+    pendingDetails.set(sessionId, request);
+    const release = () => {
+      if (pendingDetails.get(sessionId) === request) pendingDetails.delete(sessionId);
+      if (detailTokens.get(sessionId) === token) detailTokens.delete(sessionId);
+    };
+    void request.then(release, release);
+    return request;
   },
 
   sendMessage: async (sessionId, text, options?: SendMessageOptions) => {
@@ -624,13 +648,16 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
     const disabledSkills = mergeSkillIds([], options?.disabledSkills);
     const streamTs = Date.now() + 1;
     sourceRequestId = nanoid();
+    const userContent = formatUserMessageForDisplay(userInstruction, attachments);
+    const userTimestamp = Date.now();
 
     set((state) => ({
       input: "",
       activeSessionId: sessionId,
-      sessions: updateSession(state.sessions, sessionId, () => ({
+      sessions: updateSession(state.sessions, sessionId, (runtime) => ({
         isStreaming: true,
         isChatStreaming: !isProductionTaskSend,
+        messages: [...runtime.messages, { role: "user", content: userContent, timestamp: userTimestamp }],
         lastError: null,
         // 新一轮发送开始即清除上一条失败记录：本轮失败会重新记录，
         // 本轮成功则说明对话已继续，旧的重试入口不再保留。
@@ -639,7 +666,6 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
       })),
     }));
 
-    get().addUserMessage(sessionId, formatUserMessageForDisplay(userInstruction, attachments));
     // 单连接原则：任务恢复流等旧连接先关掉，换成本轮的新连接。
     // 运行中的任务卡不受影响——新连接建立时服务端会重放 running 快照，
     // 任务日志（log）与收尾（tool:end）都按 execution id 匹配，与 streamTs 无关。
