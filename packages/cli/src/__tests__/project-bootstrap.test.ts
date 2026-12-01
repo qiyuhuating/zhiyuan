@@ -31,8 +31,8 @@ describe("project bootstrap", () => {
     expect(config.llm.service).toBe("custom");
     expect(config.llm.model).toBe("");
     expect(config.llm.baseUrl).toBe("");
-    await expect(readFile(join(tempDir, ".nvmrc"), "utf-8")).resolves.toBe("22\n");
-    await expect(readFile(join(tempDir, ".node-version"), "utf-8")).resolves.toBe("22\n");
+    await expect(readFile(join(tempDir, ".nvmrc"), "utf-8")).resolves.toBe("26.14.0\n");
+    await expect(readFile(join(tempDir, ".node-version"), "utf-8")).resolves.toBe("26.14.0\n");
   }, 20_000);
 
   it("does not overwrite support files when auto-initializing", async () => {
@@ -85,29 +85,32 @@ describe('runtime-requirements', () => {
 
     it("parses Node major versions", () => {
       expect(parseNodeMajor("v20.17.0")).toBe(20);
-      expect(parseNodeMajor("v22.19.0")).toBe(22);
+      expect(parseNodeMajor("v26.14.0")).toBe(26);
     });
 
-    it("rejects runtimes below Node 22", () => {
+    it("rejects runtimes outside the supported Node 26 LTS range", () => {
       const result = evaluateNodeRuntimeSupport({
         nodeVersion: "v20.17.0",
         hasNodeSqlite: false,
       });
 
       expect(result.ok).toBe(false);
-      expect(evaluateNodeRuntimeSupport({nodeVersion:"v22.15.0",hasNodeSqlite:true}).ok).toBe(false);
-      expect(evaluateNodeRuntimeSupport({nodeVersion:"v22.16.0",hasNodeSqlite:true}).ok).toBe(true);
+      expect(evaluateNodeRuntimeSupport({nodeVersion:"v22.16.0",hasNodeSqlite:true}).ok).toBe(false);
+      expect(evaluateNodeRuntimeSupport({nodeVersion:"v24.16.0",hasNodeSqlite:true}).ok).toBe(false);
+      expect(evaluateNodeRuntimeSupport({nodeVersion:"v26.13.0",hasNodeSqlite:true}).ok).toBe(false);
+      expect(evaluateNodeRuntimeSupport({nodeVersion:"v27.0.0",hasNodeSqlite:true}).ok).toBe(false);
+      expect(evaluateNodeRuntimeSupport({nodeVersion:"v26.14.0",hasNodeSqlite:true}).ok).toBe(true);
       expect(result.detail).toContain("v20.17.0");
     });
 
     it("accepts supported runtimes", () => {
       const result = evaluateNodeRuntimeSupport({
-        nodeVersion: "v22.19.0",
+        nodeVersion: "v26.14.0",
         hasNodeSqlite: true,
       });
 
       expect(result.ok).toBe(true);
-      expect(result.detail).toContain("v22.19.0");
+      expect(result.detail).toContain("v26.14.0");
     });
 
     it("reports missing node runtime pin files", async () => {
@@ -123,8 +126,8 @@ describe('runtime-requirements', () => {
 
       expect(repair.updated).toBe(true);
       expect(repair.written).toEqual([".nvmrc", ".node-version"]);
-      await expect(readFile(join(tempRoot, ".nvmrc"), "utf-8")).resolves.toBe("22\n");
-      await expect(readFile(join(tempRoot, ".node-version"), "utf-8")).resolves.toBe("22\n");
+      await expect(readFile(join(tempRoot, ".nvmrc"), "utf-8")).resolves.toBe("26.14.0\n");
+      await expect(readFile(join(tempRoot, ".node-version"), "utf-8")).resolves.toBe("26.14.0\n");
 
       const status = await inspectNodeRuntimePinFiles(tempRoot);
       expect(status.ok).toBe(true);
