@@ -1,9 +1,5 @@
 import { useEffect, useState } from "react";
-import { Streamdown } from "streamdown";
-import { cjk } from "@streamdown/cjk";
-import { code } from "@streamdown/code";
-import { math } from "@streamdown/math";
-import { mermaid } from "@streamdown/mermaid";
+import { LazyMarkdown } from "../ai-elements/lazy-markdown";
 import { useChatStore } from "../../store/chat";
 import { fetchJson } from "../../hooks/use-api";
 import { SidebarCard } from "./SidebarCard";
@@ -12,7 +8,6 @@ import {
   firstParagraph,
 } from "../../lib/truth-display";
 
-const streamdownPlugins = { cjk, code, math, mermaid };
 
 const SIDEBAR_MD_CLASS =
   "text-[15px] text-muted-foreground leading-7 " +
@@ -69,9 +64,9 @@ export function SummarySection({ bookId }: SummarySectionProps) {
     <>
       {worldOverview && (
         <SidebarCard title={tr("世界观", "World")}>
-          <Streamdown className={SIDEBAR_MD_CLASS} plugins={streamdownPlugins}>
+          <LazyMarkdown className={SIDEBAR_MD_CLASS}>
             {worldOverview}
-          </Streamdown>
+          </LazyMarkdown>
           {openFull}
         </SidebarCard>
       )}

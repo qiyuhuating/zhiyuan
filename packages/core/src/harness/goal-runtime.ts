@@ -87,7 +87,7 @@ export class GoalRuntime {
   }
 
   private completedAction(input: Pick<GoalClaim,"episodeId"|"node">) {
-    const events = this.runtime.episodes.listEvents(input.episodeId);
+    const events = this.runtime.episodes.listEvents(input.episodeId,"action-completed");
     const completed = events.filter(event=>event.type==="action-completed" && event.capabilityId===input.node.capabilityId && event.actionId===input.node.actionId);
     if (completed.length!==1) return goalError("No unique completed action receipt; reconcile without replay.","GOAL_RECEIPT_UNAVAILABLE");
     const event = completed[0]!;
@@ -106,7 +106,7 @@ export class GoalRuntime {
     this.runtime.episodes.recoverInterruptedEpisodes();
     const episode = this.runtime.episodes.getEpisode(task.episodeId);
     if (episode?.status==="running") return goalError("Task episode is still running.");
-    const completed = this.runtime.episodes.listEvents(task.episodeId).filter(event=>event.type==="action-completed");
+    const completed = this.runtime.episodes.listEvents(task.episodeId,"action-completed");
     if (node.risk==="read" && !task.receipt && completed.length===0) {
       // No mutation can be replayed by this path. The persisted attempt budget remains intact.
       return this.store.resetInterruptedRead(id,nodeId,task.attemptId);

@@ -107,7 +107,7 @@ async function fetchDoctorModels(
 
 export const doctorCommand = new Command("doctor")
   .description("Check environment and project health")
-  .option("--repair-node-runtime", "Write .nvmrc and .node-version pinned to Node 22 for this project")
+  .option("--repair-node-runtime", "Write .nvmrc and .node-version pinned to Node 26 LTS for this project")
   .action(async (opts: { repairNodeRuntime?: boolean }) => {
     const checks: Array<{ name: string; ok: boolean; detail: string }> = [];
     const root = findProjectRoot();
@@ -121,15 +121,15 @@ export const doctorCommand = new Command("doctor")
         name: "Node runtime pin files repaired",
         ok: true,
         detail: repair.updated
-          ? `Wrote ${repair.written.join(", ")} -> Node 22`
-          : "Already pinned to Node 22",
+          ? `Wrote ${repair.written.join(", ")} -> Node 26.14.0`
+          : "Already pinned to Node 26.14.0",
       });
     }
 
     // 1. Check Node.js version
     const nodeVersion = process.version;
     checks.push({
-      name: "Node.js >= 22.16",
+      name: "Node.js 26 LTS (26.14.0+)",
       ...evaluateNodeRuntimeSupport({ nodeVersion }),
     });
     checks.push({

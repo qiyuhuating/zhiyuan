@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { z } from "zod";
 import { ActionArtifactRefSchema, ActionRiskSchema, HarnessIdSchema, WorkResourceIdSchema } from "./contracts.js";
 
@@ -106,11 +106,34 @@ function conflict(message: string): never {
 /** Durable host-owned DAG. Approval is immutable; an uncertain write is never replayed automatically. */
 export class GoalStore {
   private readonly db: DatabaseSync;
+  private readonly statements=new Map<string,StatementSync>();
+  private readonly plans=new Map<string,{raw:string;canonical:string;bytes:number}>();
+  private planBytes=0;
+
+  private prepare(sql:string):StatementSync {
+    let stmt=this.statements.get(sql);
+    if(!stmt){stmt=this.db.prepare(sql);this.statements.set(sql,stmt);}
+    return stmt;
+  }
+  // Exact stored JSON, not object identity, guards the validated DAG cache.
+  // Always return an independent plan, including to mutation-capable callers.
+  private parsePlan(id:string,raw:string):GoalPlan {
+    const cached=this.plans.get(id);
+    if(cached?.raw===raw)return JSON.parse(cached.canonical) as GoalPlan;
+    const plan=GoalPlanSchema.parse(JSON.parse(raw));
+    const canonical=JSON.stringify(plan),bytes=2*(raw.length+canonical.length)+128;
+    if(cached){this.planBytes-=cached.bytes;this.plans.delete(id);}
+    if(bytes<=2*1024*1024){
+      while(this.plans.size>=8||this.planBytes+bytes>2*1024*1024){const key=this.plans.keys().next().value!;this.planBytes-=this.plans.get(key)!.bytes;this.plans.delete(key);}
+      this.plans.set(id,{raw,canonical,bytes});this.planBytes+=bytes;
+    }
+    return plan;
+  }
 
   constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path),{recursive:true});
     this.db = new DatabaseSync(path);
-    this.db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
+    this.db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS runtime_goals (
         id TEXT PRIMARY KEY, plan_json TEXT NOT NULL,
@@ -129,6 +152,7 @@ export class GoalStore {
         node_id TEXT, attempt_id TEXT, kind TEXT NOT NULL, timestamp INTEGER NOT NULL, evidence TEXT
       );
       CREATE INDEX IF NOT EXISTS runtime_goal_events_goal ON runtime_goal_events(goal_id,seq);
+      CREATE INDEX IF NOT EXISTS runtime_goals_session_created ON runtime_goals(json_extract(plan_json,'$.sessionId'),created_at DESC);
     `);
   }
 
@@ -139,7 +163,7 @@ export class GoalStore {
       this.db.exec("COMMIT");
       return result;
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      if(this.db.isTransaction)this.db.exec("ROLLBACK");
       throw error;
     }
   }
@@ -147,8 +171,8 @@ export class GoalStore {
   create(input: GoalPlan): GoalSnapshot {
     const plan = GoalPlanSchema.parse(JSON.parse(JSON.stringify(input)));
     return this.transaction(() => {
-      this.db.prepare("INSERT INTO runtime_goals(id,plan_json,status,created_at) VALUES(?,?,'draft',?)").run(plan.id,JSON.stringify(plan),Date.now());
-      const insert = this.db.prepare("INSERT INTO runtime_goal_tasks(goal_id,id,status) VALUES(?,?,'pending')");
+      this.prepare("INSERT INTO runtime_goals(id,plan_json,status,created_at) VALUES(?,?,'draft',?)").run(plan.id,JSON.stringify(plan),Date.now());
+      const insert = this.prepare("INSERT INTO runtime_goal_tasks(goal_id,id,status) VALUES(?,?,'pending')");
       for (const node of plan.nodes) insert.run(plan.id,node.id);
       this.event(plan.id,"created");
       return this.snapshot(plan.id);
@@ -158,10 +182,10 @@ export class GoalStore {
   require(id: string): GoalSnapshot { return this.transaction(() => this.snapshot(id), "BEGIN"); }
 
   private snapshot(id: string): GoalSnapshot {
-    const row = this.db.prepare("SELECT plan_json,status,deadline FROM runtime_goals WHERE id=?").get(id) as {plan_json:string;status:GoalStatus;deadline:number|null}|undefined;
+    const row = this.prepare("SELECT plan_json,status,deadline FROM runtime_goals WHERE id=?").get(id) as {plan_json:string;status:GoalStatus;deadline:number|null}|undefined;
     if (!row) return conflict("Unknown goal.");
-    const plan = GoalPlanSchema.parse(JSON.parse(row.plan_json));
-    const rows = this.db.prepare("SELECT id,status,attempts,attempt_id,episode_id,receipt_json,evidence FROM runtime_goal_tasks WHERE goal_id=?").all(id) as unknown as Array<{id:string;status:GoalTaskStatus;attempts:number;attempt_id:string|null;episode_id:string|null;receipt_json:string|null;evidence:string|null}>;
+    const plan = this.parsePlan(id,row.plan_json);
+    const rows = this.prepare("SELECT id,status,attempts,attempt_id,episode_id,receipt_json,evidence FROM runtime_goal_tasks WHERE goal_id=?").all(id) as unknown as Array<{id:string;status:GoalTaskStatus;attempts:number;attempt_id:string|null;episode_id:string|null;receipt_json:string|null;evidence:string|null}>;
     const tasks = new Map(rows.map(task => [task.id, {
       id:task.id,status:task.status,attempts:task.attempts,attemptId:task.attempt_id,episodeId:task.episode_id,
       receipt:task.receipt_json ? GoalReceiptSchema.parse(JSON.parse(task.receipt_json)) : null,evidence:task.evidence,
@@ -171,7 +195,7 @@ export class GoalStore {
 
   list(sessionId: string, limit = 20): GoalSnapshot[] {
     return this.transaction(() => {
-      const rows = this.db.prepare("SELECT id FROM runtime_goals WHERE json_extract(plan_json,'$.sessionId')=? ORDER BY created_at DESC LIMIT ?").all(sessionId,Math.min(100,Math.max(1,limit))) as {id:string}[];
+      const rows = this.prepare("SELECT id FROM runtime_goals WHERE json_extract(plan_json,'$.sessionId')=? ORDER BY created_at DESC LIMIT ?").all(sessionId,Math.min(100,Math.max(1,limit))) as {id:string}[];
       return rows.map(row=>this.snapshot(row.id));
     }, "BEGIN");
   }
@@ -183,9 +207,9 @@ export class GoalStore {
         snapshot.tasks.some(task=>["running","verifying","paused"].includes(task.status)))
         return conflict("Only a quiescent draft or paused goal may be extended.");
       const plan = GoalPlanSchema.parse({...snapshot.plan,nodes:[...snapshot.plan.nodes,...nodes]});
-      const insert = this.db.prepare("INSERT INTO runtime_goal_tasks(goal_id,id,status) VALUES(?,?,'pending')");
+      const insert = this.prepare("INSERT INTO runtime_goal_tasks(goal_id,id,status) VALUES(?,?,'pending')");
       for (const node of nodes) insert.run(id,node.id);
-      this.db.prepare("UPDATE runtime_goals SET plan_json=?,status='draft' WHERE id=?").run(JSON.stringify(plan),id);
+      this.prepare("UPDATE runtime_goals SET plan_json=?,status='draft' WHERE id=?").run(JSON.stringify(plan),id);
       this.event(id,"extended-reapproval-required");
       return this.snapshot(id);
     });
@@ -194,7 +218,7 @@ export class GoalStore {
   requestPause(id: string): GoalSnapshot {
     return this.transaction(() => {
       if (this.snapshot(id).status !== "approved") return conflict("Only approved goals may be paused.");
-      this.db.prepare("UPDATE runtime_goals SET status='paused' WHERE id=?").run(id);
+      this.prepare("UPDATE runtime_goals SET status='paused' WHERE id=?").run(id);
       this.event(id,"pause-requested");
       return this.snapshot(id);
     });
@@ -207,7 +231,7 @@ export class GoalStore {
       if (expectedPlan && JSON.stringify(GoalPlanSchema.parse(expectedPlan)) !== JSON.stringify(snapshot.plan)) return conflict("Plan changed; review it again.");
       const deadline = snapshot.deadline ?? now+snapshot.plan.maxDurationMs;
       if (deadline <= now) return conflict("Goal duration exhausted.");
-      this.db.prepare("UPDATE runtime_goals SET status='approved',deadline=? WHERE id=?").run(deadline,id);
+      this.prepare("UPDATE runtime_goals SET status='approved',deadline=? WHERE id=?").run(deadline,id);
       this.event(id,"approved");
       return this.snapshot(id);
     });
@@ -221,7 +245,7 @@ export class GoalStore {
       if (active.length >= Math.min(4,Math.max(1,concurrency))) return undefined;
       if (active.some(task=>snapshot.plan.nodes.find(node=>node.id===task.id)!.risk!=="read")) return undefined;
       if (snapshot.deadline === null || snapshot.deadline <= now) {
-        this.db.prepare("UPDATE runtime_goals SET status='paused' WHERE id=?").run(id);
+        this.prepare("UPDATE runtime_goals SET status='paused' WHERE id=?").run(id);
         return undefined;
       }
       const committed = new Set(snapshot.tasks.filter(task=>task.status==="committed").map(task=>task.id));
@@ -235,7 +259,7 @@ export class GoalStore {
       const task = snapshot.tasks.find(t=>t.id===node.id)!;
       if (task.attempts >= node.maxAttempts) return conflict("Task attempt budget exhausted.");
       const attemptId = randomUUID(), episodeId = "goal-"+attemptId;
-      this.db.prepare("UPDATE runtime_goal_tasks SET status='running',attempts=attempts+1,attempt_id=?,episode_id=?,receipt_json=NULL,evidence=NULL WHERE goal_id=? AND id=?").run(attemptId,episodeId,id,node.id);
+      this.prepare("UPDATE runtime_goal_tasks SET status='running',attempts=attempts+1,attempt_id=?,episode_id=?,receipt_json=NULL,evidence=NULL WHERE goal_id=? AND id=?").run(attemptId,episodeId,id,node.id);
       this.event(id,"claimed",node.id,attemptId);
       return {plan:snapshot.plan,node,attemptId,episodeId,deadline:Math.min(snapshot.deadline,now+node.timeoutMs)};
     });
@@ -244,7 +268,7 @@ export class GoalStore {
   recordReceipt(goalId: string, nodeId: string, attemptId: string, input: GoalReceipt): void {
     const receipt = GoalReceiptSchema.parse(input);
     this.transaction(() => {
-      const changed = this.db.prepare(`UPDATE runtime_goal_tasks SET status='verifying',receipt_json=?
+      const changed = this.prepare(`UPDATE runtime_goal_tasks SET status='verifying',receipt_json=?
         WHERE goal_id=? AND id=? AND attempt_id=? AND episode_id=? AND status IN ('running','paused') AND receipt_json IS NULL`).run(JSON.stringify(receipt),goalId,nodeId,attemptId,receipt.episodeId);
       if (Number(changed.changes)!==1) return conflict("Receipt does not match the pending attempt.");
       this.event(goalId,"receipt",nodeId,attemptId,receipt.actionExecutionId);
@@ -254,23 +278,23 @@ export class GoalStore {
   commit(goalId: string, nodeId: string, attemptId: string, evidence: string): void {
     const proof = z.string().trim().min(1).parse(evidence);
     this.transaction(() => {
-      const changed = this.db.prepare(`UPDATE runtime_goal_tasks SET status='committed',evidence=?
+      const changed = this.prepare(`UPDATE runtime_goal_tasks SET status='committed',evidence=?
         WHERE goal_id=? AND id=? AND attempt_id=? AND status IN ('verifying','paused') AND receipt_json IS NOT NULL`).run(proof,goalId,nodeId,attemptId);
       if (Number(changed.changes)!==1) return conflict("Only a receipt-bearing, verified attempt can commit.");
       this.event(goalId,"committed",nodeId,attemptId,proof);
-      const remaining = this.db.prepare("SELECT 1 FROM runtime_goal_tasks WHERE goal_id=? AND status!='committed' LIMIT 1").get(goalId);
-      if (!remaining) this.db.prepare("UPDATE runtime_goals SET status='completed' WHERE id=?").run(goalId);
+      const remaining = this.prepare("SELECT 1 FROM runtime_goal_tasks WHERE goal_id=? AND status!='committed' LIMIT 1").get(goalId);
+      if (!remaining) this.prepare("UPDATE runtime_goals SET status='completed' WHERE id=?").run(goalId);
     });
   }
 
   pause(goalId: string, nodeId: string, attemptId: string, reason: string): void {
     const evidence = z.string().trim().min(1).parse(reason);
     this.transaction(() => {
-      const changed = this.db.prepare(`UPDATE runtime_goal_tasks SET status='paused',evidence=?
+      const changed = this.prepare(`UPDATE runtime_goal_tasks SET status='paused',evidence=?
         WHERE goal_id=? AND id=? AND attempt_id=? AND status IN ('running','verifying')`).run(evidence,goalId,nodeId,attemptId);
       if (Number(changed.changes)!==1) return conflict("Task is no longer in flight.");
       this.event(goalId,"paused",nodeId,attemptId,evidence);
-      this.db.prepare("UPDATE runtime_goals SET status='paused' WHERE id=? AND status='approved'").run(goalId);
+      this.prepare("UPDATE runtime_goals SET status='paused' WHERE id=? AND status='approved'").run(goalId);
     });
   }
 
@@ -284,9 +308,9 @@ export class GoalStore {
       if (snapshot.status!=="paused" || !node || !task || task.status!=="paused" || task.attemptId!==attemptId || task.receipt || task.attempts>=node.maxAttempts)
         return conflict("Cannot replay a receipt-bearing, exhausted or unreconciled attempt.");
       if (snapshot.deadline===null || snapshot.deadline<=Date.now()) return conflict("Goal duration exhausted; approve a new plan.");
-      this.db.prepare("UPDATE runtime_goal_tasks SET status='pending',evidence=? WHERE goal_id=? AND id=?").run(evidence,goalId,nodeId);
+      this.prepare("UPDATE runtime_goal_tasks SET status='pending',evidence=? WHERE goal_id=? AND id=?").run(evidence,goalId,nodeId);
       this.event(goalId,"reconciled-retry",nodeId,attemptId,evidence);
-      this.db.prepare("UPDATE runtime_goals SET status='approved' WHERE id=?").run(goalId);
+      this.prepare("UPDATE runtime_goals SET status='approved' WHERE id=?").run(goalId);
     });
   }
 
@@ -300,8 +324,8 @@ export class GoalStore {
           !["paused","running"].includes(task.status) || !["approved","paused"].includes(snapshot.status) ||
           task.attempts>=node.maxAttempts || snapshot.deadline===null || snapshot.deadline<=Date.now())
         return conflict("Interrupted read cannot be reset within its approved budget.");
-      this.db.prepare("UPDATE runtime_goal_tasks SET status='pending',attempt_id=NULL,episode_id=NULL WHERE goal_id=? AND id=?").run(goalId,nodeId);
-      this.db.prepare("UPDATE runtime_goals SET status='paused' WHERE id=?").run(goalId);
+      this.prepare("UPDATE runtime_goal_tasks SET status='pending',attempt_id=NULL,episode_id=NULL WHERE goal_id=? AND id=?").run(goalId,nodeId);
+      this.prepare("UPDATE runtime_goals SET status='paused' WHERE id=?").run(goalId);
       this.event(goalId,"read-reset",nodeId,attemptId,"No completed read receipt; retry within original approval.");
       return this.snapshot(goalId);
     });
@@ -320,7 +344,7 @@ export class GoalStore {
       if (!nodes.length || replacements.size!==nodes.length || nodes.some(node=>!pending.has(node.id) || pending.get(node.id)!.attempts>=node.maxAttempts))
         return conflict("Only pending tasks within their attempt budgets may be revised.");
       const plan=GoalPlanSchema.parse({...snapshot.plan,nodes:snapshot.plan.nodes.map(node=>replacements.get(node.id)??node)});
-      this.db.prepare("UPDATE runtime_goals SET plan_json=?,status='draft' WHERE id=?").run(JSON.stringify(plan),id);
+      this.prepare("UPDATE runtime_goals SET plan_json=?,status='draft' WHERE id=?").run(JSON.stringify(plan),id);
       this.event(id,"replanned-reapproval-required",undefined,undefined,JSON.stringify({nodes:nodes.map(node=>node.id),reason}));
       return this.snapshot(id);
     });
@@ -331,7 +355,7 @@ export class GoalStore {
       const snapshot = this.snapshot(id);
       if (snapshot.status !== "paused" || snapshot.deadline === null || snapshot.deadline <= Date.now() ||
         snapshot.tasks.some(task => ["paused","running","verifying"].includes(task.status))) return conflict("Resolve interrupted tasks before resuming.");
-      this.db.prepare("UPDATE runtime_goals SET status='approved' WHERE id=?").run(id);
+      this.prepare("UPDATE runtime_goals SET status='approved' WHERE id=?").run(id);
     });
   }
 
@@ -340,14 +364,14 @@ export class GoalStore {
       const snapshot = this.snapshot(id);
       if (snapshot.status==="completed" || snapshot.status==="cancelled" || snapshot.tasks.some(task=>task.status==="running" || task.status==="verifying" || task.status==="paused"))
         return conflict("Resolve in-flight or ambiguous attempts before cancellation.");
-      this.db.prepare("UPDATE runtime_goal_tasks SET status='cancelled' WHERE goal_id=? AND status='pending'").run(id);
-      this.db.prepare("UPDATE runtime_goals SET status='cancelled' WHERE id=?").run(id);
+      this.prepare("UPDATE runtime_goal_tasks SET status='cancelled' WHERE goal_id=? AND status='pending'").run(id);
+      this.prepare("UPDATE runtime_goals SET status='cancelled' WHERE id=?").run(id);
     });
   }
 
   private event(goalId: string, kind: string, nodeId?: string, attemptId?: string, evidence?: string): void {
-    this.db.prepare("INSERT INTO runtime_goal_events(goal_id,node_id,attempt_id,kind,timestamp,evidence) VALUES(?,?,?,?,?,?)").run(goalId,nodeId??null,attemptId??null,kind,Date.now(),evidence??null);
+    this.prepare("INSERT INTO runtime_goal_events(goal_id,node_id,attempt_id,kind,timestamp,evidence) VALUES(?,?,?,?,?,?)").run(goalId,nodeId??null,attemptId??null,kind,Date.now(),evidence??null);
   }
 
-  close(): void { this.db.close(); }
+  close(): void { this.db.close();this.statements.clear();this.plans.clear();this.planBytes=0; }
 }

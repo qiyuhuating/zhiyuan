@@ -88,16 +88,20 @@ export async function listWorkManifests(
     throw error;
   }
   const works: WorkManifest[] = [];
-  for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
-    if (!entry.isDirectory()) continue;
-    let manifest: WorkManifest;
-    try {
-      manifest = await loadWorkManifest(projectRoot, entry.name);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
+  const directories = entries.filter(entry => entry.isDirectory());
+  // Bound open files while overlapping independent manifest reads.
+  for (let offset = 0; offset < directories.length; offset += 8) {
+    const batch = await Promise.all(directories.slice(offset, offset + 8).map(async entry => {
+      try {
+        return await loadWorkManifest(projectRoot, entry.name);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw error;
+      }
+    }));
+    for (const manifest of batch) {
+      if (manifest && (!profileId || manifest.profileId === profileId)) works.push(manifest);
     }
-    if (!profileId || manifest.profileId === profileId) works.push(manifest);
   }
   return works.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id));
 }

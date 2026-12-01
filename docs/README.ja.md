@@ -91,7 +91,7 @@ InkOS 2.0 は、Chat Agent と各作品パイプラインを一つの pi-agent �
 
 ### インストール
 
-**Node.js 22.16 以降**が必要です。
+**Node.js 26 LTS（26.14.0 以降の 26.x）**が必要です。
 
 ```bash
 npm i -g @actalk/inkos

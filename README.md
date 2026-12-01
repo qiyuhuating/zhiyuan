@@ -7,7 +7,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue" alt="AGPL-3.0"></a>
   <a href="https://github.com/qiyuhuating/zhiyuan/commits/main"><img src="https://img.shields.io/github/last-commit/qiyuhuating/zhiyuan/main" alt="最近提交"></a>
-  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A522.16-339933" alt="Node.js 22.16+"></a>
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-26%20LTS-339933" alt="Node.js 26 LTS（26.14.0 或更新的 26.x 版本）"></a>
 </p>
 
 <p align="center">
@@ -49,7 +49,7 @@
 
 ### 从源码运行纸鸢
 
-需要 Node.js 22.16+ 与 pnpm 9。以下方式运行的是本仓库版本，不是 npm 上的上游发布包。
+需要 Node.js 26 LTS（26.14.0 或更新的 26.x 版本）与 pnpm 9。以下方式运行的是本仓库版本，不是 npm 上的上游发布包。
 
 ```bash
 git clone https://github.com/qiyuhuating/zhiyuan.git

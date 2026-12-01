@@ -61,7 +61,7 @@ import {
   sanitizeSkillTurnMessage,
   type ActivatedSkillGuidance,
 } from "./skill-tool.js";
-import { withExecutionEvidence } from "../harness/execution-evidence.js";
+import { withExecutionEvidence, type EvidenceEntry } from "../harness/execution-evidence.js";
 import { opaqueConversationId, runWithAgentTrajectory } from "../llm/agent-trajectory.js";
 import { guardedPiNonStreaming, guardedPiStream } from "./pi-stream.js";
 import { reduceSemanticText } from "../llm/semantic-reduction.js";
@@ -1459,9 +1459,11 @@ async function runAgentSessionUnlocked(
 
   try {
     config.signal?.throwIfAborted();
-    await withExecutionEvidence((type, payload) => cached!.harnessRuntime.episodes.append({
-      episodeId: episodeHandle.episode.id, workId: episodeHandle.episode.workId, type, payload,
-    }), () => runWithAgentTrajectory({
+    const evidence=(type:string,payload:Record<string,unknown>)=>({episodeId:episodeHandle.episode.id,workId:episodeHandle.episode.workId,type,payload});
+    await withExecutionEvidence(Object.assign(
+      (type:string,payload:Record<string,unknown>)=>cached!.harnessRuntime.episodes.append(evidence(type,payload)),
+      {batch:(entries:readonly EvidenceEntry[])=>cached!.harnessRuntime.episodes.appendBatch(entries.map(([type,payload])=>evidence(type,payload)))},
+    ), () => runWithAgentTrajectory({
       conversationId: opaqueConversationId(sessionId),
       runId: requestId,
       agentRole: "main",

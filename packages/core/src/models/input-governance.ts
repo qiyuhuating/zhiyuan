@@ -5,6 +5,12 @@ export const ChapterMemoSchema = z.object({
   goal: z.string().min(1),
   body: z.string().min(1),
   threadRefs: z.array(z.string()),
+  mode:z.literal("discovery").optional(),
+  preexistingKnowledge:z.array(z.object({
+    entityId:z.string().min(1),
+    proposition:z.string().trim().min(1),
+    propositionId:z.string().min(1).optional(),
+  }).strict()).max(16).optional(),
 }).strict();
 
 export type ChapterMemo = z.infer<typeof ChapterMemoSchema>;

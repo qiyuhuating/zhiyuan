@@ -288,7 +288,11 @@ async function listFiles(root: string): Promise<string[]> {
       if ((await lstat(path)).isSymbolicLink()) continue;
       if (entry.isDirectory()) await visit(path);
       // Discovery and pending writes must share one key before deduplication.
-      else if (entry.isFile()) files.push(toPosixPath(relative(root, path)));
+      else if (entry.isFile()) {
+        const sourcePath = toPosixPath(relative(root, path));
+        // The story FTS index is rebuildable, not a versioned manuscript artifact.
+        if (sourcePath !== "story/memory.db") files.push(sourcePath);
+      }
     }
   };
   await visit(root);
@@ -343,6 +347,7 @@ function artifactKindFor(workPath: string): string {
   if (/\.(?:png|jpe?g|webp|gif)$/iu.test(path)) return "image";
   if(path.startsWith("translated/")&&path.endsWith(".json"))return "translation-chapter";
   if(path.startsWith("source/")&&path.endsWith(".json"))return "source-chapter";
+  if(/^drafts\/chapter-\d+\.md$/.test(path))return "pending-draft";
   if(/^chapters\/\d+(?:_[^/]+)?\.md$/.test(path))return "chapter";
   return "file";
 }

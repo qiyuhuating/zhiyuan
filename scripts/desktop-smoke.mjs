@@ -36,7 +36,7 @@ async function run(phase) {
     const entry = await fetch(url + path);
     assert.equal(entry.status, 200);
     const cookie = entry.headers.get("set-cookie").split(";")[0];
-    assert.match(await entry.text(), phase === "first" ? /#\/services/ : /replace\("\/"\)/);
+    assert.match(await entry.text(), phase === "first" ? /#\/services/ : /history\.replaceState\(null,\s*\x27\x27,\s*"\/"\)/);
     assert.equal((await fetch(url + path)).status, 403);
     const index = await fetch(url, { headers: { cookie } });
     assert.equal(index.status, 200);

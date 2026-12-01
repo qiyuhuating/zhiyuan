@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
   HARNESS_VERSION,
   CreativeEpisodeEventSchema,
@@ -14,32 +14,60 @@ import {
 } from "./contracts.js";
 
 function isLiveProcess(pid: number): boolean {
+  if(pid===process.pid)return true;
   try { process.kill(pid, 0); return true; }
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
 export class CreativeEpisodeStore {
   private readonly db: DatabaseSync;
+  private readonly statements=new Map<string,StatementSync>();
+  private prepare(sql:string):StatementSync{
+    let stmt=this.statements.get(sql);
+    if(!stmt){stmt=this.db.prepare(sql);this.statements.set(sql,stmt);}
+    return stmt;
+  }
+  private readonly insertEvent: StatementSync;
 
   constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
+    this.db.exec("PRAGMA busy_timeout = 5000");
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec("PRAGMA foreign_keys = ON");
-    this.db.exec("PRAGMA busy_timeout = 5000");
-    this.initializeSchema();
-    this.db.exec("BEGIN IMMEDIATE");
     try {
-      const columns = this.db.prepare("PRAGMA table_info(creative_episodes)").all();
-      if (!columns.some((column) => column.name === "owner_pid")) this.db.exec("ALTER TABLE creative_episodes ADD COLUMN owner_pid INTEGER");
-      this.db.exec("CREATE INDEX IF NOT EXISTS creative_episode_event_work ON creative_episode_events(work_id, episode_id)");
-      this.db.exec("COMMIT");
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+      this.initializeSchema();
+      const columns = this.prepare("PRAGMA table_info(creative_episodes)").all();
+      if (!columns.some(column => column.name === "owner_pid")) {
+        this.db.exec("BEGIN IMMEDIATE");
+        try {
+          if (!this.prepare("PRAGMA table_info(creative_episodes)").all().some(column => column.name === "owner_pid")) {
+            this.db.exec("ALTER TABLE creative_episodes ADD COLUMN owner_pid INTEGER");
+          }
+          this.db.exec("COMMIT");
+        } catch (error) {
+          if(this.db.isTransaction)this.db.exec("ROLLBACK");
+          throw error;
+        }
+      }
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+    this.insertEvent = this.prepare(`
+      INSERT INTO creative_episode_events (
+        episode_id, seq, timestamp, type, work_id, capability_id, action_id, payload_json
+      )
+      SELECT episode_id, (SELECT COALESCE(MAX(seq), -1) + 1 FROM creative_episode_events WHERE episode_id = creative_episodes.episode_id),
+             ?, ?, ?, ?, ?, ?
+      FROM creative_episodes WHERE episode_id = ?
+      RETURNING seq
+    `);
   }
 
   create(input: CreativeEpisode): CreativeEpisode {
     const episode = CreativeEpisodeSchema.parse(input);
-    this.db.prepare(`
+    this.prepare(`
       INSERT INTO creative_episodes (
         episode_id, work_id, profile_id, status, started_at, completed_at, owner_pid
       ) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -55,46 +83,52 @@ export class CreativeEpisodeStore {
     return episode;
   }
 
+  /** Publish the episode and its opening receipt in one durable transaction. */
+  start(input:CreativeEpisode,payload:CreativeEpisodeEvent["payload"]):CreativeEpisode{
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      const episode=this.create(input);
+      this.append({episodeId:episode.id,workId:episode.workId,type:"episode-started",payload},episode.startedAt);
+      this.db.exec("COMMIT");
+      return episode;
+    }catch(error){if(this.db.isTransaction)this.db.exec("ROLLBACK");throw error;}
+  }
+
   append(
     input: Omit<CreativeEpisodeEvent, "version" | "seq" | "timestamp">,
     timestamp = new Date().toISOString(),
   ): CreativeEpisodeEvent {
-    const episodeId = HarnessIdSchema.parse(input.episodeId);
+    // One SQLite statement owns both sequence allocation and insertion. The
+    // write lock spans the subquery and insert, including across connections.
+    const event = CreativeEpisodeEventSchema.parse({
+      version: HARNESS_VERSION,
+      ...input,
+      seq: 0,
+      timestamp,
+    });
+    const row = this.insertEvent.get(
+      event.timestamp,
+      event.type,
+      event.workId,
+      event.capabilityId ?? null,
+      event.actionId ?? null,
+      JSON.stringify(event.payload),
+      event.episodeId,
+    ) as {seq:number}|undefined;
+    if(!row)throw new Error(`Unknown creative episode: ${event.episodeId}`);
+    return {...event,seq:row.seq};
+  }
+
+  /** Atomically record evidence from a single causal boundary. */
+  appendBatch(inputs:readonly Omit<CreativeEpisodeEvent,"version"|"seq"|"timestamp">[]):void{
+    if(inputs.length===0)return;
+    if(inputs.length===1){this.append(inputs[0]!);return;}
     this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const episode = this.db.prepare(
-        "SELECT episode_id FROM creative_episodes WHERE episode_id = ?",
-      ).get(episodeId);
-      if (!episode) throw new Error(`Unknown creative episode: ${episodeId}`);
-      const row = this.db.prepare(
-        "SELECT COALESCE(MAX(seq), -1) + 1 AS seq FROM creative_episode_events WHERE episode_id = ?",
-      ).get(episodeId) as unknown as { readonly seq: number };
-      const event = CreativeEpisodeEventSchema.parse({
-        version: HARNESS_VERSION,
-        ...input,
-        episodeId,
-        seq: row.seq,
-        timestamp,
-      });
-      this.db.prepare(`
-        INSERT INTO creative_episode_events (
-          episode_id, seq, timestamp, type, work_id,
-          capability_id, action_id, payload_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        event.episodeId,
-        event.seq,
-        event.timestamp,
-        event.type,
-        event.workId,
-        event.capabilityId ?? null,
-        event.actionId ?? null,
-        JSON.stringify(event.payload),
-      );
+    try{
+      for(const input of inputs)this.append(input);
       this.db.exec("COMMIT");
-      return event;
-    } catch (error) {
-      this.db.exec("ROLLBACK");
+    }catch(error){
+      if(this.db.isTransaction)this.db.exec("ROLLBACK");
       throw error;
     }
   }
@@ -106,7 +140,7 @@ export class CreativeEpisodeStore {
   ): CreativeEpisode {
     const id = HarnessIdSchema.parse(episodeId);
     EpisodeStatusSchema.parse(status);
-    const result = this.db.prepare(`
+    const result = this.prepare(`
       UPDATE creative_episodes
       SET status = ?, completed_at = ?
       WHERE episode_id = ? AND status = 'running'
@@ -117,9 +151,20 @@ export class CreativeEpisodeStore {
     return this.requireEpisode(id);
   }
 
+  /** A terminal receipt must not outlive an uncommitted status transition. */
+  finishWithEvent(episodeId:string,status:Exclude<EpisodeStatus,"running">,completedAt=new Date().toISOString()):CreativeEpisode{
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      const episode=this.finish(episodeId,status,completedAt);
+      this.append({episodeId:episode.id,workId:episode.workId,type:`episode-${status}`,payload:{}},completedAt);
+      this.db.exec("COMMIT");
+      return episode;
+    }catch(error){if(this.db.isTransaction)this.db.exec("ROLLBACK");throw error;}
+  }
+
   getEpisode(episodeId: string): CreativeEpisode | undefined {
     const id = HarnessIdSchema.parse(episodeId);
-    const row = this.db.prepare(`
+    const row = this.prepare(`
       SELECT episode_id AS id, work_id AS workId, profile_id AS profileId,
              status, started_at AS startedAt, completed_at AS completedAt
       FROM creative_episodes
@@ -143,7 +188,7 @@ export class CreativeEpisodeStore {
     const boundWorkId = WorkResourceIdSchema.parse(workId);
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const row = this.db.prepare(`
+      const row = this.prepare(`
         SELECT work_id AS workId, status
         FROM creative_episodes
         WHERE episode_id = ?
@@ -160,7 +205,7 @@ export class CreativeEpisodeStore {
         throw new Error(`Cannot bind terminal creative episode: ${id}`);
       }
 
-      const seqRow = this.db.prepare(
+      const seqRow = this.prepare(
         "SELECT COALESCE(MAX(seq), -1) + 1 AS seq FROM creative_episode_events WHERE episode_id = ?",
       ).get(id) as unknown as { readonly seq: number };
       const event = CreativeEpisodeEventSchema.parse({
@@ -172,12 +217,12 @@ export class CreativeEpisodeStore {
         workId: boundWorkId,
         payload: {},
       });
-      this.db.prepare(`
+      this.prepare(`
         UPDATE creative_episodes
         SET work_id = ?
         WHERE episode_id = ? AND work_id IS NULL AND status = 'running'
       `).run(boundWorkId, id);
-      this.db.prepare(`
+      this.prepare(`
         INSERT INTO creative_episode_events (
           episode_id, seq, timestamp, type, work_id,
           capability_id, action_id, payload_json
@@ -195,7 +240,7 @@ export class CreativeEpisodeStore {
       this.db.exec("COMMIT");
       return this.requireEpisode(id);
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      if(this.db.isTransaction)this.db.exec("ROLLBACK");
       throw error;
     }
   }
@@ -210,60 +255,72 @@ export class CreativeEpisodeStore {
     const profileId = options.profileId === undefined ? null : HarnessIdSchema.parse(options.profileId);
     const status = options.status === undefined ? null : EpisodeStatusSchema.parse(options.status);
     const limit = Math.max(1, Math.min(500, Math.trunc(options.limit ?? 100)));
-    const rows = this.db.prepare(`
-      SELECT episode_id AS id, work_id AS workId, profile_id AS profileId,
-             status, started_at AS startedAt, completed_at AS completedAt
-      FROM creative_episodes
-      WHERE (? IS NULL OR work_id = ? OR EXISTS (
+    const predicates:string[]=[];
+    const values:(string|number)[]=[];
+    if(workId!==null){
+      predicates.push(`(work_id = ? OR EXISTS (
         SELECT 1 FROM creative_episode_events e WHERE e.episode_id=creative_episodes.episode_id
           AND (e.work_id=? OR (e.type='action-started' AND (
             json_extract(e.payload_json,'$.parameters.workId')=?
             OR json_extract(e.payload_json,'$.parameters.projectId')=?
             OR json_extract(e.payload_json,'$.parameters.bookId')=?
           )))
-      ))
-        AND (? IS NULL OR profile_id = ?)
-        AND (? IS NULL OR status = ?)
-      ORDER BY started_at DESC, episode_id DESC
-      LIMIT ?
-    `).all(workId, workId, workId, workId, workId, workId, profileId, profileId, status, status, limit) as unknown as ReadonlyArray<Record<string, unknown>>;
+      ))`);
+      values.push(workId,workId,workId,workId,workId);
+    }
+    if(profileId!==null){predicates.push("profile_id=?");values.push(profileId);}
+    if(status!==null){predicates.push("status=?");values.push(status);}
+    const rows=this.prepare(`
+      SELECT episode_id AS id, work_id AS workId, profile_id AS profileId,
+             status, started_at AS startedAt, completed_at AS completedAt
+      FROM creative_episodes
+      ${predicates.length?"WHERE "+predicates.join(" AND "):""}
+      ORDER BY started_at DESC,episode_id DESC LIMIT ?
+    `).all(...values,limit) as unknown as ReadonlyArray<Record<string,unknown>>;
     return rows.map((row) => CreativeEpisodeSchema.parse({ version: HARNESS_VERSION, ...row }));
   }
 
-  listEvents(episodeId: string): CreativeEpisodeEvent[] {
+  listEvents(episodeId: string, type?: string): CreativeEpisodeEvent[] {
     const id = HarnessIdSchema.parse(episodeId);
-    const rows = this.db.prepare(`
-      SELECT episode_id AS episodeId, seq, timestamp, type, work_id AS workId,
-             capability_id AS capabilityId, action_id AS actionId, payload_json AS payloadJson
+    const stmt=this.prepare(`
+      SELECT episode_id,seq,timestamp,type,work_id,capability_id,action_id,payload_json
       FROM creative_episode_events
-      WHERE episode_id = ?
+      WHERE episode_id = ?${type === undefined ? "" : " AND type = ?"}
       ORDER BY seq ASC
-    `).all(id) as unknown as ReadonlyArray<Record<string, unknown> & { readonly payloadJson: string }>;
-    return rows.map(({ payloadJson, capabilityId, actionId, ...row }) => CreativeEpisodeEventSchema.parse({
-      version: HARNESS_VERSION,
-      ...row,
-      ...(typeof capabilityId === "string" ? { capabilityId } : {}),
-      ...(typeof actionId === "string" ? { actionId } : {}),
-      payload: JSON.parse(payloadJson),
+    `);
+    stmt.setReturnArrays(true);
+    type EventRow=[string,number,string,string,string|null,string|null,string|null,string];
+    const rows=stmt.all(id,...(type===undefined?[]:[HarnessIdSchema.parse(type)])) as unknown as EventRow[];
+    return rows.map(([episodeId,seq,timestamp,type,workId,capabilityId,actionId,payloadJson])=>CreativeEpisodeEventSchema.parse({
+      version:HARNESS_VERSION,episodeId,seq,timestamp,type,workId,
+      ...(typeof capabilityId==="string"?{capabilityId}:{}),
+      ...(typeof actionId==="string"?{actionId}:{}),
+      payload:JSON.parse(payloadJson),
     }));
+
   }
 
   recoverInterruptedEpisodes(
     completedAt = new Date().toISOString(),
     reason = "studio-process-restarted",
   ): number {
+    // Do not contend with active writers when every running episode has a live owner.
+    const running=this.prepare(`
+      SELECT episode_id AS episodeId, work_id AS workId, owner_pid AS ownerPid
+      FROM creative_episodes WHERE status = 'running' ORDER BY started_at ASC, episode_id ASC
+    `);
+    type Running={readonly episodeId:string;readonly workId:string|null;readonly ownerPid:number|null};
+    const candidates=(running.all() as unknown as Running[]).filter(row=>!row.ownerPid||!isLiveProcess(row.ownerPid));
+    if(!candidates.length)return 0;
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const rows = this.db.prepare(`
-        SELECT episode_id AS episodeId, work_id AS workId, owner_pid AS ownerPid
-        FROM creative_episodes
-        WHERE status = 'running'
-        ORDER BY started_at ASC, episode_id ASC
-      `).all() as unknown as ReadonlyArray<{ readonly episodeId: string; readonly workId: string | null; readonly ownerPid: number | null }>;
+      // Recheck the candidate under the write lock; another connection may have recovered it.
+      const current=this.prepare(`SELECT episode_id AS episodeId,work_id AS workId,owner_pid AS ownerPid FROM creative_episodes WHERE episode_id=? AND status='running'`);
+      const rows=candidates.flatMap(candidate=>{const row=current.get(candidate.episodeId) as Running|undefined;return row?[row]:[];});
       let recovered = 0;
       for (const row of rows) {
         if (row.ownerPid && isLiveProcess(row.ownerPid)) continue;
-        const seqRow = this.db.prepare(
+        const seqRow = this.prepare(
           "SELECT COALESCE(MAX(seq), -1) + 1 AS seq FROM creative_episode_events WHERE episode_id = ?",
         ).get(row.episodeId) as unknown as { readonly seq: number };
         const event = CreativeEpisodeEventSchema.parse({
@@ -275,7 +332,7 @@ export class CreativeEpisodeStore {
           workId: row.workId,
           payload: { reason },
         });
-        this.db.prepare(`
+        this.prepare(`
           INSERT INTO creative_episode_events (
             episode_id, seq, timestamp, type, work_id,
             capability_id, action_id, payload_json
@@ -290,7 +347,7 @@ export class CreativeEpisodeStore {
           null,
           JSON.stringify(event.payload),
         );
-        this.db.prepare(`
+        this.prepare(`
           UPDATE creative_episodes
           SET status = 'failed', completed_at = ?
           WHERE episode_id = ? AND status = 'running'
@@ -300,13 +357,14 @@ export class CreativeEpisodeStore {
       this.db.exec("COMMIT");
       return recovered;
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      if(this.db.isTransaction)this.db.exec("ROLLBACK");
       throw error;
     }
   }
 
   close(): void {
     this.db.close();
+    this.statements.clear();
   }
 
   private initializeSchema(): void {
@@ -317,7 +375,8 @@ export class CreativeEpisodeStore {
         profile_id TEXT,
         status TEXT NOT NULL,
         started_at TEXT NOT NULL,
-        completed_at TEXT
+        completed_at TEXT,
+        owner_pid INTEGER
       );
 
       CREATE TABLE IF NOT EXISTS creative_episode_events (
@@ -333,10 +392,12 @@ export class CreativeEpisodeStore {
         FOREIGN KEY (episode_id) REFERENCES creative_episodes(episode_id) ON DELETE CASCADE
       );
 
+      CREATE INDEX IF NOT EXISTS idx_creative_episodes_recent ON creative_episodes(started_at DESC,episode_id DESC);
       CREATE INDEX IF NOT EXISTS idx_creative_episode_events_type
         ON creative_episode_events(type);
       CREATE INDEX IF NOT EXISTS idx_creative_episodes_work
         ON creative_episodes(work_id, started_at);
+      CREATE INDEX IF NOT EXISTS creative_episode_event_work ON creative_episode_events(work_id, episode_id);
     `);
   }
 }

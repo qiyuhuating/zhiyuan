@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, readFile, writeFile, access } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -14,6 +14,7 @@ import {
   transitionSessionToWork,
 } from "../interaction/book-session-store.js";
 import { createWorkManifest, saveWorkManifest } from "../harness/work-store.js";
+import { transcriptIndexPath } from "../interaction/transcript-index.js";
 import { appendManualSessionMessages, readTranscriptEvents } from "../interaction/session-transcript.js";
 
 describe("book session transcript flow", () => {
@@ -52,6 +53,44 @@ describe("book session transcript flow", () => {
 
     await deleteBookSession(root, created.sessionId);
     expect(await loadBookSession(root, created.sessionId)).toBeNull();
+  });
+
+  it("isolates cached projections from callers and invalidates them when the transcript changes", async () => {
+    const id = "projection-flow";
+    await createAndPersistBookSession(root, null, id, "chat");
+    await appendManualSessionMessages(root, id, [{ role: "user", content: "Original", timestamp: Date.now() } as never]);
+    await listBookSessions(root, null);
+    const first = (await loadBookSession(root, id))!;
+    first.messages[0]!.content = "Changed in memory";
+    expect((await loadBookSession(root, id))?.messages[0]?.content).toBe("Original");
+    await appendManualSessionMessages(root, id, [{ role: "user", content: "Appended", timestamp: Date.now() } as never]);
+    expect((await loadBookSession(root, id))?.messages.map(m => m.content)).toEqual(["Original", "Appended"]);
+    await renameBookSession(root, id, "New title");
+    expect((await loadBookSession(root, id))?.title).toBe("New title");
+    await deleteBookSession(root, id);
+    expect(await loadBookSession(root, id)).toBeNull();
+  });
+
+  it("reuses a versioned summary and rebuilds it after transcript changes or index corruption", async () => {
+    const id="summary-flow";
+    await createAndPersistBookSession(root,null,id,"chat");
+    await appendManualSessionMessages(root,id,[{role:"user",content:"First",timestamp:Date.now()} as never]);
+    const index=transcriptIndexPath(root,id,"summary");
+    const first=await listBookSessions(root,null);
+    expect(first[0]).toMatchObject({title:"First",messageCount:1});
+    const bytes=await readFile(index,"utf8");
+    expect(await listBookSessions(root,null)).toEqual(first);
+    expect(await readFile(index,"utf8")).toBe(bytes);
+    await renameBookSession(root,id,"Renamed");
+    await appendManualSessionMessages(root,id,[{role:"assistant",content:"Second",timestamp:Date.now()} as never]);
+    expect((await listBookSessions(root,null))[0]).toMatchObject({title:"Renamed",messageCount:2});
+    await writeFile(index,"invalid JSON");
+    await renameBookSession(root,id,"After corruption");
+    expect((await listBookSessions(root,null))[0]).toMatchObject({title:"After corruption",messageCount:2});
+    expect(JSON.parse(await readFile(index,"utf8")).summary.messageCount).toBe(2);
+    await deleteBookSession(root,id);
+    expect(await listBookSessions(root,null)).toEqual([]);
+    await expect(access(index)).rejects.toMatchObject({code:"ENOENT"});
   });
 
   it("binds an unbound session to one Work exactly once", async () => {

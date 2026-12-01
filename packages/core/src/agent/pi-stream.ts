@@ -1,6 +1,6 @@
 import { admitModelCall } from "../pipeline/runtime-admission.js";
 import { modelAdmissionPriority } from "../llm/agent-trajectory.js";
-import { recordExecutionEvidence } from "../harness/execution-evidence.js";
+import { recordExecutionEvidence, recordExecutionEvidenceBatch } from "../harness/execution-evidence.js";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { createAssistantMessageEventStream, streamSimple } from "@mariozechner/pi-ai";
@@ -36,13 +36,17 @@ function validateModelContext(model:Model<Api>,context:Context,options?:SimpleSt
   assertWithinContextWindow({piModel:model,model:model.id,estimatedInputTokens:estimatePiContextTokens(context),
     reservedOutputTokens:Number.isFinite(options?.maxTokens)?options!.maxTokens!:Number.isFinite(model.maxTokens)?model.maxTokens:4096});
 }
-function scheduleModelStream<TApi extends Api>(model:Model<TApi>,context:Context,options:SimpleStreamOptions|undefined,start:()=>AssistantMessageEventStream):AssistantMessageEventStream {
+type ModelAdmission={waitMs:number;model:string};
+function recordModelStart(admission:ModelAdmission|undefined,payload:Record<string,unknown>):void{
+  if(admission)recordExecutionEvidenceBatch([["model-admitted",admission],["model-call-started",payload]]);
+  else recordExecutionEvidence("model-call-started",payload);
+}
+function scheduleModelStream<TApi extends Api>(model:Model<TApi>,context:Context,options:SimpleStreamOptions|undefined,start:(admission:ModelAdmission)=>AssistantMessageEventStream):AssistantMessageEventStream {
   validateModelContext(model,context,options);
   const output=createAssistantMessageEventStream();
   const queuedAt=performance.now();
   void admitModelCall(modelAdmissionPriority(),options?.signal,async()=>{
-    recordExecutionEvidence("model-admitted",{waitMs:performance.now()-queuedAt,model:model.id});
-    const source=start();
+    const source=start({waitMs:performance.now()-queuedAt,model:model.id});
     for await(const event of source)output.push(event);
   }).catch(error=>{
     const message=emptyAssistantMessage(model);
@@ -53,7 +57,7 @@ function scheduleModelStream<TApi extends Api>(model:Model<TApi>,context:Context
   return output;
 }
 export function guardedPiStream<TApi extends Api>(model:Model<TApi>,context:Context,options?:SimpleStreamOptions,emptyRetries=1,deadlineOptions?:StreamDeadlineOptions):AssistantMessageEventStream {
-  return scheduleModelStream(model,context,options,()=>guardedPiStreamNow(model,context,options,emptyRetries,deadlineOptions));
+  return scheduleModelStream(model,context,options,admission=>guardedPiStreamNow(model,context,options,emptyRetries,deadlineOptions,admission));
 }
 function guardedPiStreamNow<TApi extends Api>(
   model: Model<TApi>,
@@ -61,6 +65,7 @@ function guardedPiStreamNow<TApi extends Api>(
   options?: SimpleStreamOptions,
   emptyRetries = 1,
   deadlineOptions?: StreamDeadlineOptions,
+  admission?:ModelAdmission,
 ): AssistantMessageEventStream {
   const reservedOutputTokens = Number.isFinite(options?.maxTokens)
     ? options!.maxTokens!
@@ -75,7 +80,7 @@ function guardedPiStreamNow<TApi extends Api>(
   });
   const startedAt = performance.now();
   const modelCall = beginAgentModelCall();
-  recordExecutionEvidence("model-call-started", { trace: modelCall, model: model.id, context, maxTokens: reservedOutputTokens });
+  recordModelStart(admission, { trace: modelCall, model: model.id, context, maxTokens: reservedOutputTokens });
   const traceHeaders = agentTrajectoryHeaders(model.baseUrl, modelCall, 1, {
     effort: String(options?.reasoning ?? (model.reasoning ? "enabled" : "disabled")),
   });
@@ -122,7 +127,7 @@ function guardedPiStreamNow<TApi extends Api>(
  * providers whose streaming endpoint is unavailable or unreliable.
  */
 export function guardedPiNonStreaming<TApi extends Api>(model:Model<TApi>,context:Context,options?:SimpleStreamOptions,proxyUrl?:string,emptyRetries=1):AssistantMessageEventStream {
-  return scheduleModelStream(model,context,options,()=>guardedPiNonStreamingNow(model,context,options,proxyUrl,emptyRetries));
+  return scheduleModelStream(model,context,options,admission=>guardedPiNonStreamingNow(model,context,options,proxyUrl,emptyRetries,admission));
 }
 function guardedPiNonStreamingNow<TApi extends Api>(
   model: Model<TApi>,
@@ -130,8 +135,9 @@ function guardedPiNonStreamingNow<TApi extends Api>(
   options?: SimpleStreamOptions,
   proxyUrl?: string,
   emptyRetries = 1,
+  admission?:ModelAdmission,
 ): AssistantMessageEventStream {
-  if (model.api !== "openai-completions") return guardedPiStreamNow(model, context, options);
+  if (model.api !== "openai-completions") return guardedPiStreamNow(model, context, options,undefined,undefined,admission);
   const reservedOutputTokens = Number.isFinite(options?.maxTokens)
     ? options!.maxTokens!
     : Number.isFinite(model.maxTokens)
@@ -149,7 +155,7 @@ function guardedPiNonStreamingNow<TApi extends Api>(
   const modelCall = beginAgentModelCall();
   void (async () => {
     try {
-      recordExecutionEvidence("model-call-started", { trace: modelCall, model: model.id, context, maxTokens: reservedOutputTokens });
+      recordModelStart(admission, { trace: modelCall, model: model.id, context, maxTokens: reservedOutputTokens });
       const payload: Record<string, unknown> = {
         model: model.id,
         messages: toOpenAIChatMessages(context),

@@ -1,4 +1,6 @@
 import { parentPort } from "node:worker_threads";
+
+
 import { resolve } from "node:path";
 import type { StorySearchMessage, StorySearchControl } from "./story-search.js";
 
@@ -36,6 +38,7 @@ port.on("message",(request:StorySearchMessage|StorySearchControl)=>{
   let index:Index|undefined;
   try{
     index=getIndex(request.path);
+
     if(request.baseRevision!==undefined){
       if(!index.applyDocumentDelta(request.scope,request.baseRevision,request.revision,request.documents,request.removed??[])){
         port.postMessage({id:request.id,needsFull:true});

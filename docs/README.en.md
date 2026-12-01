@@ -97,7 +97,7 @@ InkOS 2.0 converges the Chat Agent and every production workflow on one pi-agent
 
 ### Install
 
-Requires **Node.js 22.16 or later**.
+Requires **Node.js 26 LTS (26.14.0 or later in the 26.x line)**.
 
 ```bash
 npm i -g @actalk/inkos

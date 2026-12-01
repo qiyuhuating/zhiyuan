@@ -4,9 +4,9 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 
-export const MIN_NODE_MAJOR = 22;
-export const MIN_NODE_VERSION = "22.16.0";
-export const NODE_PIN_VERSION = String(MIN_NODE_MAJOR);
+export const MIN_NODE_MAJOR = 26;
+export const MIN_NODE_VERSION = "26.14.0";
+export const NODE_PIN_VERSION = "26.14.0";
 export const NODE_PIN_FILES = [".nvmrc", ".node-version"] as const;
 
 export interface NodeRuntimeSupportResult {
@@ -98,12 +98,12 @@ export function evaluateNodeRuntimeSupport(options?: {
 }): NodeRuntimeSupportResult {
   const nodeVersion = options?.nodeVersion ?? process.version;
   const major = parseNodeMajor(nodeVersion);
-  const minor = Number(nodeVersion.replace(/^v/i, "").split(".")[1] ?? 0);
+  const match = /^v?26\.(\d+)\.(\d+)$/.exec(nodeVersion);
 
-  if (major < MIN_NODE_MAJOR || (major === MIN_NODE_MAJOR && minor < 16)) {
+  if (major !== MIN_NODE_MAJOR || !match || Number(match[1]) < 14) {
     return {
       ok: false,
-      detail: `Unsupported runtime ${nodeVersion}. InkOS requires Node ${MIN_NODE_VERSION}+.`,
+      detail: `Unsupported runtime ${nodeVersion}. InkOS requires Node ${MIN_NODE_VERSION} or later within the Node 26 LTS line.`,
     };
   }
 

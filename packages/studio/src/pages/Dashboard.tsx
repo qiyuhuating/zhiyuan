@@ -129,6 +129,8 @@ function BookMenu({ bookId, bookTitle, nav, t, onDelete, onOpenChange }: {
 export function Dashboard({ nav, sse, theme, t }: { nav: Nav; sse: { messages: ReadonlyArray<SSEMessage> }; theme: Theme; t: TFunction }) {
   const c = useColors(theme);
   const [menuOpenBookId, setMenuOpenBookId] = useState<string | null>(null);
+  const [visibleBooks,setVisibleBooks]=useState(8);
+  const nextBooks=useRef<HTMLDivElement>(null);
   const { data, loading, error, refetch } = useApi<{ books: ReadonlyArray<BookSummary> }>("/books");
   const worksQuery = useApi<{ works: ReadonlyArray<{
     readonly id: string;
@@ -154,7 +156,28 @@ export function Dashboard({ nav, sse, theme, t }: { nav: Nav; sse: { messages: R
     }
   });
 
-  if (loading || worksQuery.loading) return (
+  useEffect(() => {
+    const revalidate = () => { void refetch(); void worksQuery.refetch(); };
+    window.addEventListener("zhiyuan:dashboard-revalidate", revalidate);
+    return () => window.removeEventListener("zhiyuan:dashboard-revalidate", revalidate);
+  }, [refetch, worksQuery.refetch]);
+
+  const bookCount=data?.books.length ?? 0;
+  useEffect(()=>{
+    const node=nextBooks.current;
+    if(!node || visibleBooks>=bookCount) return;
+    const observer=new IntersectionObserver(entries=>{
+      if(entries.some(entry=>entry.isIntersecting)) {
+        observer.disconnect();
+        setVisibleBooks(count=>Math.min(count+8,bookCount));
+      }
+    },{rootMargin:"400px"});
+    observer.observe(node);
+    return ()=>observer.disconnect();
+  },[visibleBooks,bookCount,loading,worksQuery.loading]);
+
+  // On return to the retained dashboard, keep real content visible while revalidating.
+  if ((loading && !data) || (worksQuery.loading && !worksQuery.data)) return (
     <div className="flex flex-col items-center justify-center py-32 space-y-4">
       <div className="w-8 h-8 border-2 border-primary/20 border-t-primary rounded-full animate-spin" />
       <span className="text-sm text-muted-foreground animate-pulse">Gathering manuscripts...</span>
@@ -171,7 +194,7 @@ export function Dashboard({ nav, sse, theme, t }: { nav: Nav; sse: { messages: R
 
   if (!data?.books.length && otherWorks.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh] text-center fade-in">
+      <div className="flex flex-col items-center justify-center min-h-[60vh] text-center">
         <div className="w-20 h-20 rounded-full bg-primary/5 flex items-center justify-center mb-8">
           <BookOpen size={40} className="text-primary/20" />
         </div>
@@ -221,13 +244,12 @@ export function Dashboard({ nav, sse, theme, t }: { nav: Nav; sse: { messages: R
       </div>
 
       <div className="grid gap-6">
-        {(data?.books ?? []).map((book, index) => {
+        {(data?.books ?? []).slice(0,visibleBooks).map(book => {
           const isWriting = writingBooks.has(book.id);
-          const staggerClass = `stagger-${Math.min(index + 1, 5)}`;
           return (
             <div
               key={book.id}
-              className={`paper-sheet group relative rounded-2xl fade-in ${staggerClass} ${menuOpenBookId === book.id ? "z-50" : ""}`}
+              className={`paper-sheet group relative rounded-2xl ${menuOpenBookId === book.id ? "z-50" : ""}`}
             >
               <div className="p-8 flex items-start justify-between">
                 <div className="flex-1 min-w-0">
@@ -330,6 +352,18 @@ export function Dashboard({ nav, sse, theme, t }: { nav: Nav; sse: { messages: R
             </div>
           );
         })}
+        {visibleBooks<bookCount && (
+          <div ref={nextBooks} className="flex items-center justify-center gap-4 py-3 text-xs text-muted-foreground">
+            <button type="button" className="hover:text-foreground underline-offset-4 hover:underline"
+              onClick={()=>setVisibleBooks(count=>Math.min(count+8,bookCount))}>
+              {tr("加载更多","Load more")} ({Math.min(visibleBooks,bookCount)}/{bookCount})
+            </button>
+            <button type="button" className="hover:text-foreground underline-offset-4 hover:underline"
+              onClick={()=>setVisibleBooks(bookCount)}>
+              {tr("显示全部","Show all")}
+            </button>
+          </div>
+        )}
       </div>
 
       {otherWorks.length > 0 && (

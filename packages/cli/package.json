@@ -75,6 +75,6 @@
     "@mariozechner/pi-agent-core": "0.67.1"
   },
   "engines": {
-    "node": ">=22.16.0"
+    "node": ">=26.14.0 <27"
   }
 }

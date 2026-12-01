@@ -1,5 +1,4 @@
 import { getAllEndpoints, getEndpoint } from "./providers/index.js";
-import { probeModelsFromUpstream } from "./providers/probe.js";
 import { isApiKeyOptionalForEndpoint } from "../utils/llm-endpoint-auth.js";
 
 export interface ServicePreset {
@@ -109,6 +108,7 @@ export async function listModelsForService(
   const providerFamily = endpoint.api === "anthropic-messages" ? "anthropic" : "openai";
   const canProbeWithoutApiKey = isApiKeyOptionalForEndpoint({ provider: providerFamily, baseUrl: probeBaseUrl });
   if ((apiKey || canProbeWithoutApiKey) && probeBaseUrl) {
+    const { probeModelsFromUpstream } = await import("./providers/probe.js");
     const probed = await probeModelsFromUpstream(probeBaseUrl, apiKey ?? "", 10_000);
     if (probed.length > 0) {
       const { lookupModel } = await import("./providers/lookup.js");

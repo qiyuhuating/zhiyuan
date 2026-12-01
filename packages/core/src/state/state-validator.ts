@@ -1,4 +1,5 @@
 import { StoryCausalGraph } from "./causal-graph.js";
+import {epistemicIssues} from "./epistemic-ledger.js";
 import { HookDependencyIndex } from "./hook-graph.js";
 import {
   ChapterSummariesStateSchema,
@@ -116,6 +117,7 @@ export function validateParsedRuntimeState(input: {
     }
     if(currentState.events?.length)for(const issue of new StoryCausalGraph(currentState.events,currentState.entities??[],currentState.chapter).issues)
       issues.push({code:issue.code,message:issue.message,path:"currentState.events."+issue.eventId});
+    if(currentState.epistemic?.length)issues.push(...epistemicIssues(currentState.epistemic,currentState.entities??[],currentState.chapter,currentState.events??[]));
     for (const [index,fact] of currentState.facts.entries()) {
       for (const [id,name] of [[fact.subjectId,fact.subject],[fact.objectEntityId,fact.object]] as const) {
         if (id === undefined) continue;

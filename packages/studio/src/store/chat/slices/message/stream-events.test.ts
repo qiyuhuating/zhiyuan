@@ -10,6 +10,7 @@ import {
 describe("stream event performance helpers", () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it("applies queued text deltas in their original order", () => {
@@ -44,6 +45,57 @@ describe("stream event performance helpers", () => {
 
     expect(flush).toHaveBeenCalledTimes(1);
     expect(flush.mock.calls[0][0]).toHaveLength(100);
+  });
+
+  it("publishes first reasoning and answer text immediately while batching later deltas", () => {
+    vi.useFakeTimers();
+    const flush = vi.fn();
+    const batcher = createStreamTextDeltaBatcher(flush, 48, true);
+    batcher.enqueue({ kind: "thinking", text: "first" });
+    expect(flush).toHaveBeenLastCalledWith([{ kind: "thinking", text: "first" }]);
+    batcher.enqueue({ kind: "thinking", text: "second" });
+    expect(flush).toHaveBeenCalledTimes(1);
+    batcher.enqueue({ kind: "text", text: "answer" });
+    expect(flush).toHaveBeenLastCalledWith([{ kind: "thinking", text: "second" }, { kind: "text", text: "answer" }]);
+    batcher.enqueue({ kind: "text", text: " continued" });
+    vi.advanceTimersByTime(47);
+    expect(flush).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(1);
+    expect(flush).toHaveBeenLastCalledWith([{ kind: "text", text: " continued" }]);
+    batcher.enqueue({ kind: "text", text: " cancelled" });
+    batcher.cancel();
+    vi.advanceTimersByTime(48);
+    expect(flush).toHaveBeenCalledTimes(3);
+  });
+
+  it("aligns subsequent deltas to the host frame, with cancellation and timer fallback", () => {
+    vi.useFakeTimers();
+    let render: FrameRequestCallback | undefined;
+    const request = vi.fn((callback: FrameRequestCallback) => {
+      render = callback;
+      return 7;
+    });
+    const cancel = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", request);
+    vi.stubGlobal("cancelAnimationFrame", cancel);
+    const flush = vi.fn();
+    const batcher = createStreamTextDeltaBatcher(flush, 48, true, true);
+    batcher.enqueue({ kind: "text", text: "first" });
+    batcher.enqueue({ kind: "text", text: "a" });
+    batcher.enqueue({ kind: "text", text: "b" });
+    expect(request).toHaveBeenCalledTimes(1);
+    render!(8);
+    expect(flush).toHaveBeenLastCalledWith([{ kind: "text", text: "a" }, { kind: "text", text: "b" }]);
+    expect(cancel).toHaveBeenCalledWith(7);
+    vi.advanceTimersByTime(48);
+    expect(flush).toHaveBeenCalledTimes(2);
+    batcher.enqueue({ kind: "text", text: "fallback" });
+    vi.advanceTimersByTime(48);
+    expect(flush).toHaveBeenCalledTimes(3);
+    batcher.enqueue({ kind: "text", text: "cancel" });
+    batcher.cancel();
+    vi.advanceTimersByTime(48);
+    expect(flush).toHaveBeenCalledTimes(3);
   });
 
   it("flushes queued text immediately before structural stream events", () => {
