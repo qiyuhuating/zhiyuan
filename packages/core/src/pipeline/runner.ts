@@ -871,17 +871,16 @@ export class PipelineRunner {
       // Generated chapters have a contemporaneous input snapshot. Never compare
       // an early chapter with the final chapter's mutable state as if both were current.
       const path=join(bookDir,"story","runtime","chapter-"+String(draft.chapterNumber).padStart(4,"0")+".context.json");
-      let contextPackage:ContextPackage;
-      try{contextPackage=ContextPackageSchema.parse(JSON.parse(await readFile(path,"utf8")));}
+      let snapshot: ContextPackage | undefined;
+      try{snapshot=ContextPackageSchema.parse(JSON.parse(await readFile(path,"utf8")));}
       catch(error){
         if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;
-        contextPackage=(await this.prepareExistingChapterContext(book,draft.chapterNumber,"Review the existing manuscript.")).contextPackage;
-        contextPackage={...contextPackage,selectedContext:contextPackage.selectedContext.filter(entry=>!entry.source.startsWith("runtime/current_state#"))};
       }
-      return {...contextPackage,selectedContext:contextPackage.selectedContext.filter(entry=>entry.source!=="runtime/chapter_memo"&&!entry.source.startsWith("runtime/previous_chapter")&&!entry.source.startsWith("runtime/prose_memory#")&&!entry.source.startsWith("runtime/literary_memory#"))};
+      const {contextPackage} = await this.prepareExistingChapterContext(book, draft.chapterNumber, "Review the existing manuscript.", snapshot);
+      return {...contextPackage,selectedContext:contextPackage.selectedContext.filter(entry=>(snapshot || !entry.source.startsWith("runtime/current_state#")) && entry.source!=="runtime/chapter_memo"&&!entry.source.startsWith("runtime/previous_chapter")&&!entry.source.startsWith("runtime/prose_memory#")&&!entry.source.startsWith("runtime/literary_memory#"))};
     }));
     const canon=new Map<string,ContextPackage["selectedContext"][number]>();
-    for(const context of contexts)for(const entry of context.selectedContext)if(entry.source.startsWith("story/roles/")||entry.source.startsWith("story/fanfic_canon")||entry.source.startsWith("story/parent_canon")||entry.source==="story/author_intent.md"||entry.source==="story/current_focus.md")canon.set(entry.source,entry);
+    for(const context of contexts)for(const entry of context.selectedContext)if(entry.source.startsWith("story/roles/")||entry.source.startsWith("story/fanfic_canon")||entry.source.startsWith("story/parent_canon")||entry.source==="story/book_rules.md"||entry.source==="story/author_intent.md"||entry.source==="story/current_focus.md")canon.set(entry.source,entry);
     const brief=createLiteraryBrief(book.genre,language,{chapter:startChapterNumber,selectedContext:[...canon.values()]},styleGuide);
     if(startChapterNumber>1)brief.previousProse=await this.readChapterContent(bookDir,startChapterNumber-1);
     const editor=new LiteraryAuditor(this.agentCtxFor("literary-review",bookId));
@@ -2169,12 +2168,12 @@ export class PipelineRunner {
     });
   }
 
-  private async prepareExistingChapterContext(book:BookConfig,chapterNumber:number,chapterIntent:string) {
-    const contextPackage=await new ComposerAgent(this.agentCtxFor('composer',book.id)).selectTaskContext({
+  private async prepareExistingChapterContext(book:BookConfig,chapterNumber:number,chapterIntent:string,snapshot?:ContextPackage) {
+    const contextPackage=snapshot ?? await new ComposerAgent(this.agentCtxFor('composer',book.id)).selectTaskContext({
       bookDir:this.state.bookDir(book.id),chapterNumber,goal:chapterIntent,language:book.language,
     });
     const rules=await readFile(join(this.state.bookDir(book.id),'story/book_rules.md'),'utf8');
-    return {chapterIntent,contextPackage:{...contextPackage,selectedContext:[...contextPackage.selectedContext,
+    return {chapterIntent,contextPackage:{...contextPackage,selectedContext:[...contextPackage.selectedContext.filter(entry => entry.source !== "story/book_rules.md"),
       {source:'story/book_rules.md',reason:'Author constraints for the existing chapter.',excerpt:rules,protection:'protected' as const},
     ]}};
   }
