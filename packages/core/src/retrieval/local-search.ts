@@ -7,6 +7,86 @@ const nativeTokenizer=existsSync(nativePath)?(createRequire(import.meta.url)(nat
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+// Shared database contract for the Node and Rust FTS5 engines.
+export const RETRIEVAL_UPSERT = `
+      INSERT INTO retrieval_documents (
+        document_id, scope, kind, source, title, body,
+        title_tokens, body_tokens, metadata_json, content_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(scope, document_id) DO UPDATE SET
+        kind = excluded.kind,
+        source = excluded.source,
+        title = excluded.title,
+        body = excluded.body,
+        title_tokens = excluded.title_tokens,
+        body_tokens = excluded.body_tokens,
+        metadata_json = excluded.metadata_json,
+        content_hash = excluded.content_hash,
+        updated_at = datetime('now')
+    `;
+export const RETRIEVAL_SCHEMA = `
+      CREATE TABLE IF NOT EXISTS retrieval_documents (
+        rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+        document_id TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        source TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        title_tokens TEXT NOT NULL,
+        body_tokens TEXT NOT NULL,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        content_hash TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE(scope, document_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS retrieval_scope_revisions (
+        scope TEXT PRIMARY KEY,
+        revision TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS retrieval_source_projections (
+        scope TEXT PRIMARY KEY,
+        revision TEXT NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE TRIGGER IF NOT EXISTS retrieval_revision_ai AFTER INSERT ON retrieval_documents BEGIN
+        DELETE FROM retrieval_scope_revisions WHERE scope = new.scope;
+      END;
+      CREATE TRIGGER IF NOT EXISTS retrieval_revision_ad AFTER DELETE ON retrieval_documents BEGIN
+        DELETE FROM retrieval_scope_revisions WHERE scope = old.scope;
+      END;
+      CREATE TRIGGER IF NOT EXISTS retrieval_revision_au AFTER UPDATE ON retrieval_documents BEGIN
+        DELETE FROM retrieval_scope_revisions WHERE scope IN (old.scope, new.scope);
+      END;
+
+      CREATE INDEX IF NOT EXISTS idx_retrieval_documents_scope_kind
+        ON retrieval_documents(scope, kind);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS retrieval_documents_fts USING fts5(
+        title_tokens,
+        body_tokens,
+        content='retrieval_documents',
+        content_rowid='rowid'
+      );
+
+      CREATE TRIGGER IF NOT EXISTS retrieval_documents_ai AFTER INSERT ON retrieval_documents BEGIN
+        INSERT INTO retrieval_documents_fts(rowid, title_tokens, body_tokens)
+        VALUES (new.rowid, new.title_tokens, new.body_tokens);
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS retrieval_documents_ad AFTER DELETE ON retrieval_documents BEGIN
+        INSERT INTO retrieval_documents_fts(retrieval_documents_fts, rowid, title_tokens, body_tokens)
+        VALUES ('delete', old.rowid, old.title_tokens, old.body_tokens);
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS retrieval_documents_au AFTER UPDATE ON retrieval_documents BEGIN
+        INSERT INTO retrieval_documents_fts(retrieval_documents_fts, rowid, title_tokens, body_tokens)
+        VALUES ('delete', old.rowid, old.title_tokens, old.body_tokens);
+        INSERT INTO retrieval_documents_fts(rowid, title_tokens, body_tokens)
+        VALUES (new.rowid, new.title_tokens, new.body_tokens);
+      END;
+    `;
 
 export interface SearchDocument {
   readonly id: string;
@@ -84,28 +164,35 @@ export class LocalSearchIndex {
     return this.replaceNormalizedScope(scope, documents.map(document=>normalizeDocument(document,scope)), revision, {baseRevision,removed});
   }
 
+  /** Derived source manifests are usable only while their persisted index revision is current. */
+  readSourceProjection(scope: string): { revision: string; payload: string } | undefined {
+    return this.db.prepare(`
+      SELECT p.revision, p.payload FROM retrieval_source_projections p
+      JOIN retrieval_scope_revisions r ON r.scope=p.scope AND r.revision=p.revision
+      WHERE p.scope=? AND length(p.payload)<=2097152
+    `).get(scope) as { revision: string; payload: string } | undefined;
+  }
+
+  saveSourceProjection(scope: string, revision: string, payload: string): void {
+    if (Buffer.byteLength(payload)>2097152) return;
+    this.db.prepare(`
+      INSERT INTO retrieval_source_projections(scope,revision,payload)
+      SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM retrieval_scope_revisions WHERE scope=? AND revision=?)
+      ON CONFLICT(scope) DO UPDATE SET revision=excluded.revision,payload=excluded.payload
+    `).run(scope,revision,payload,scope,revision);
+  }
+
+  hasScopeRevision(scope: string, revision: string): boolean {
+    return this.hasRevision(scope,revision);
+  }
+
   private hasRevision(scope: string, revision: string): boolean {
     return !!this.db.prepare("SELECT 1 FROM retrieval_scope_revisions WHERE scope = ? AND revision = ?").get(scope, revision);
   }
 
   private replaceNormalizedScope(scope: string, normalized: ReadonlyArray<NormalizedDocument>, revision?: string, delta?: {baseRevision:string;removed:readonly string[]}): boolean {
     const keepIds = delta ? undefined : new Set(normalized.map((document) => document.id));
-    const upsert = this.db.prepare(`
-      INSERT INTO retrieval_documents (
-        document_id, scope, kind, source, title, body,
-        title_tokens, body_tokens, metadata_json, content_hash
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(scope, document_id) DO UPDATE SET
-        kind = excluded.kind,
-        source = excluded.source,
-        title = excluded.title,
-        body = excluded.body,
-        title_tokens = excluded.title_tokens,
-        body_tokens = excluded.body_tokens,
-        metadata_json = excluded.metadata_json,
-        content_hash = excluded.content_hash,
-        updated_at = datetime('now')
-    `);
+    const upsert = this.db.prepare(RETRIEVAL_UPSERT);
     const remove = this.db.prepare(
       "DELETE FROM retrieval_documents WHERE scope = ? AND document_id = ?",
     );
@@ -203,64 +290,7 @@ export class LocalSearchIndex {
   }
 
   private initializeSchema(): void {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS retrieval_documents (
-        rowid INTEGER PRIMARY KEY AUTOINCREMENT,
-        document_id TEXT NOT NULL,
-        scope TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        source TEXT NOT NULL,
-        title TEXT NOT NULL,
-        body TEXT NOT NULL,
-        title_tokens TEXT NOT NULL,
-        body_tokens TEXT NOT NULL,
-        metadata_json TEXT NOT NULL DEFAULT '{}',
-        content_hash TEXT NOT NULL,
-        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-        UNIQUE(scope, document_id)
-      );
-
-      CREATE TABLE IF NOT EXISTS retrieval_scope_revisions (
-        scope TEXT PRIMARY KEY,
-        revision TEXT NOT NULL
-      );
-      CREATE TRIGGER IF NOT EXISTS retrieval_revision_ai AFTER INSERT ON retrieval_documents BEGIN
-        DELETE FROM retrieval_scope_revisions WHERE scope = new.scope;
-      END;
-      CREATE TRIGGER IF NOT EXISTS retrieval_revision_ad AFTER DELETE ON retrieval_documents BEGIN
-        DELETE FROM retrieval_scope_revisions WHERE scope = old.scope;
-      END;
-      CREATE TRIGGER IF NOT EXISTS retrieval_revision_au AFTER UPDATE ON retrieval_documents BEGIN
-        DELETE FROM retrieval_scope_revisions WHERE scope IN (old.scope, new.scope);
-      END;
-
-      CREATE INDEX IF NOT EXISTS idx_retrieval_documents_scope_kind
-        ON retrieval_documents(scope, kind);
-
-      CREATE VIRTUAL TABLE IF NOT EXISTS retrieval_documents_fts USING fts5(
-        title_tokens,
-        body_tokens,
-        content='retrieval_documents',
-        content_rowid='rowid'
-      );
-
-      CREATE TRIGGER IF NOT EXISTS retrieval_documents_ai AFTER INSERT ON retrieval_documents BEGIN
-        INSERT INTO retrieval_documents_fts(rowid, title_tokens, body_tokens)
-        VALUES (new.rowid, new.title_tokens, new.body_tokens);
-      END;
-
-      CREATE TRIGGER IF NOT EXISTS retrieval_documents_ad AFTER DELETE ON retrieval_documents BEGIN
-        INSERT INTO retrieval_documents_fts(retrieval_documents_fts, rowid, title_tokens, body_tokens)
-        VALUES ('delete', old.rowid, old.title_tokens, old.body_tokens);
-      END;
-
-      CREATE TRIGGER IF NOT EXISTS retrieval_documents_au AFTER UPDATE ON retrieval_documents BEGIN
-        INSERT INTO retrieval_documents_fts(retrieval_documents_fts, rowid, title_tokens, body_tokens)
-        VALUES ('delete', old.rowid, old.title_tokens, old.body_tokens);
-        INSERT INTO retrieval_documents_fts(rowid, title_tokens, body_tokens)
-        VALUES (new.rowid, new.title_tokens, new.body_tokens);
-      END;
-    `);
+    this.db.exec(RETRIEVAL_SCHEMA);
   }
 }
 
@@ -334,7 +364,7 @@ function tokenizeNormalizedSearchText(normalized:string):string[] {
   return tokens;
 }
 
-function buildMatchQuery(query: string): string {
+export function buildMatchQuery(query: string): string {
   const tokens = [...new Set(tokenizeSearchText(query))];
   return tokens.map((token) => `"${token.replaceAll('"', '""')}"`).join(" OR ");
 }
@@ -360,7 +390,7 @@ function rememberDocuments(key: string, documents: ReadonlyArray<NormalizedDocum
   documentCacheBytes += bytes;
 }
 
-function normalizeDocument(document: SearchDocument, scope: string, previous?: NormalizedDocument): NormalizedDocument {
+export function normalizeDocument(document: SearchDocument, scope: string, previous?: NormalizedDocument): NormalizedDocument {
   const metadataJson = JSON.stringify(document.metadata ?? {});
   if (previous && previous.kind === document.kind && previous.source === document.source && previous.title === document.title && previous.body === document.body && previous.metadataJson === metadataJson) return previous;
   // Frame fields rather than concatenating with an ambiguous delimiter.
