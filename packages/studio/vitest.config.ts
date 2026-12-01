@@ -14,6 +14,7 @@ export default defineConfig({
       "@actalk/inkos-core/forecast/schema": resolve(__dirname, "../core/src/forecast/schema.ts"),
       "@actalk/inkos-core/llm/api-format": resolve(__dirname, "../core/src/llm/api-format.ts"),
       "@actalk/inkos-core/utils/atomic-file-set": resolve(__dirname, "../core/src/utils/atomic-file-set.ts"),
+      "@actalk/inkos-core/utils/llm-env": resolve(__dirname, "../core/src/utils/llm-env.ts"),
       "@actalk/inkos-core/utils/config-loader": resolve(__dirname, "../core/src/utils/config-loader.ts"),
       "@actalk/inkos-core/state/manager": resolve(__dirname, "../core/src/state/manager.ts"),
       "@actalk/inkos-core/harness/work-store": resolve(__dirname, "../core/src/harness/work-store.ts"),

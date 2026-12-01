@@ -1,3 +1,5 @@
+import { stat } from "node:fs/promises";
+import { join } from "node:path";
 import { Hono } from "hono";
 import { recoverAtomicFileSets } from "@actalk/inkos-core/utils/atomic-file-set";
 import { loadProjectConfigSnapshot } from "@actalk/inkos-core/utils/config-loader";
@@ -58,16 +60,30 @@ export function createDesktopApi(root:string) {
   app.get("/api/v1/sessions/:sessionId",async c=>{
     if (api) return dispatchEngine(c.req.raw);
     const id=c.req.param("sessionId");
-    const session=await loadBookSession(root,id);
+    const [session, task, chatRequest]=await Promise.all([
+      loadBookSession(root,id),loadStudioTaskSnapshot(root,id),requestStore.load(id),
+    ]);
     if(api) return dispatchEngine(c.req.raw);
     if(!session) return c.json({error:"Session not found"},404);
-    const [task,chatRequest]=await Promise.all([loadStudioTaskSnapshot(root,id),requestStore.load(id)]);
     // Persisted or live execution state must use the full reconciliation path.
     if(api || task || chatRequest) return dispatchEngine(c.req.raw);
     return c.json({session,chatRequest:null});
   });
+  app.get("/api/v1/goals",async c=>{
+    if (!c.req.query("sessionId")) throw new ApiError(400,"GOAL_SESSION_REQUIRED","Session required.");
+    if(api) return dispatchEngine(c.req.raw);
+    try { await stat(join(root,".inkos","goals.sqlite")); }
+    catch(error) {
+      if((error as NodeJS.ErrnoException).code==="ENOENT" && !api) return c.json({goals:[]});
+      if((error as NodeJS.ErrnoException).code!=="ENOENT") throw error;
+    }
+    return dispatchEngine(c.req.raw);
+  });
   registerStudioEvents(app,undefined,dispatchEngine);
   app.get("/api/v1/daemon",c=>api?dispatchEngine(c.req.raw):c.json({running:false}));
   app.all("/api/v1/*",c=>dispatchEngine(c.req.raw));
+  // Recovery is still mandatory. Begin it while the native WebView initializes;
+  // the first authenticated API request awaits the same preparation promise.
+  void prepare()?.catch(() => {});
   return app;
 }

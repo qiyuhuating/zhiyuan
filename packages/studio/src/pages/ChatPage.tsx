@@ -1,4 +1,4 @@
-import { useRef, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useEffect, useMemo, useState } from "react";
 import type { Theme } from "../hooks/use-theme";
 import type { TFunction } from "../hooks/use-i18n";
 import type { SSEMessage } from "../hooks/use-sse";
@@ -13,21 +13,18 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
 } from "../components/ui/dropdown-menu";
-import {
-  Reasoning,
-  ReasoningTrigger,
-  ReasoningContent,
-} from "../components/ai-elements/reasoning";
+
 import { GoalApprovalPanel } from "../components/chat/GoalApprovalPanel";
-import { ChatMessage } from "../components/chat/ChatMessage";
+import { HistoryRow } from "../components/chat/ChatHistoryRow";
 import { QuickActions } from "../components/chat/QuickActions";
-import { ToolExecutionSteps, type ProposedActionDetails } from "../components/chat/ToolExecutionSteps";
+import type { ProposedActionDetails } from "../components/chat/ToolExecutionSteps";
+
 import {
   buildNarrativeForecastRecheckInstruction,
   buildNarrativeForecastSelectionInstruction,
-} from "../components/chat/NarrativeForecastPreview";
-import { ProjectArtifactDrawer } from "../components/chat/ProjectArtifactDrawer";
-import { PlayHud } from "../components/chat/PlayHud";
+} from "../components/chat/narrative-forecast-instructions";
+const ProjectArtifactDrawer = lazy(()=>import("../components/chat/ProjectArtifactDrawer").then(m=>({default:m.ProjectArtifactDrawer})));
+const PlayHud = lazy(()=>import("../components/chat/PlayHud").then(m=>({default:m.PlayHud})));
 import { PlayChoicePanel } from "../components/chat/PlayChoicePanel";
 import { presentationChoiceSet, type PlayPresentation } from "../components/chat/play-choices";
 import {
@@ -333,6 +330,36 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, mode = act
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const autoScrollPinnedRef = useRef(true);
+  const committedWindow=useRef<{sessionId:string|null;count:number;anchor:number}>({sessionId:null,count:32,anchor:0});
+  const [expandedWindow,setExpandedWindow]=useState<{sessionId:string|null;count:number;anchor:number}|null>(null);
+  const appliedExpansion=useRef(expandedWindow);
+  const previous=committedWindow.current;
+  const historyWindow=previous.sessionId!==activeSessionId || (previous.anchor===0 && previous.count===32 && messages.length>32)
+    ? {sessionId:activeSessionId,count:32,anchor:Math.max(0,messages.length-32)}
+    : expandedWindow!==appliedExpansion.current && expandedWindow?.sessionId===activeSessionId
+      ? expandedWindow : previous;
+  const windowStart=Math.max(0,Math.min(historyWindow.anchor,messages.length-historyWindow.count));
+  const firstVisibleMessage=mode === "project-chat" && !messages.slice(0,windowStart).some(msg=>msg.toolExecutions?.length || msg.parts?.some(part=>part.type==="tool")) ? windowStart : 0;
+  const prependAnchor=useRef<{sessionId:string|null;height:number;top:number}|null>(null);
+  useLayoutEffect(()=>{
+    committedWindow.current=historyWindow;
+    appliedExpansion.current=expandedWindow;
+  },[historyWindow,expandedWindow]);
+  const loadEarlierMessages=()=>{
+    const el=scrollRef.current;
+    if(!el)return;
+    autoScrollPinnedRef.current=false;
+    prependAnchor.current={sessionId:activeSessionId,height:el.scrollHeight,top:el.scrollTop};
+    const anchor=Math.max(0,firstVisibleMessage-32);
+    setExpandedWindow({sessionId:activeSessionId,count:Math.max(32,messages.length-anchor),anchor});
+  };
+  useLayoutEffect(()=>{
+    const anchor=prependAnchor.current,el=scrollRef.current;
+    if(anchor&&el&&anchor.sessionId===activeSessionId){
+      el.scrollTop=anchor.top+el.scrollHeight-anchor.height;
+      prependAnchor.current=null;
+    }
+  },[firstVisibleMessage,activeSessionId]);
 
   const isZh = t("nav.connected") === "\u5DF2\u8FDE\u63A5";
   const hasBook = Boolean(activeBookId);
@@ -379,12 +406,14 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, mode = act
   const [playImageSettings, setPlayImageSettings] = useState<PlayImageSettings>({ actors: false, moments: false, inventory: false });
   const [playImageCoverReady, setPlayImageCoverReady] = useState(false);
   const [skillPanelOpen, setSkillPanelOpen] = useState(false);
+  const [skillsRequested,setSkillsRequested]=useState(false);
+  const artifactPath=useChatStore(s=>s.projectArtifactPath);
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
   const [skillSaving, setSkillSaving] = useState(false);
   const [skillCreateError, setSkillCreateError] = useState<string | null>(null);
   const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
-  const { data: skillsData, loading: skillsLoading, error: skillsError, refetch: refetchSkills } = useApi<SkillsResponse>("/skills");
+  const { data: skillsData, loading: skillsLoading, error: skillsError, refetch: refetchSkills } = useApi<SkillsResponse>(skillsRequested?"/skills":"");
   const worldPanelInsetClass = isPlaySurface && worldPanelOpen ? "lg:pr-[380px]" : "";
   const availableSkills = skillsData?.skills ?? [];
   const selectedSkills = useMemo(
@@ -418,8 +447,11 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, mode = act
   useEffect(() => { void fetchServices(); }, [fetchServices]);
   useEffect(() => {
     void fetchBankModels();
-    void fetchCustomModels();
-  }, [fetchBankModels, fetchCustomModels]);
+  }, [fetchBankModels]);
+  const hasConnectedCustomService=services.some(service=>service.connected && service.service.startsWith("custom:"));
+  useEffect(()=>{
+    if(hasConnectedCustomService) void fetchCustomModels();
+  },[hasConnectedCustomService,fetchCustomModels]);
   useEffect(() => {
     let cancelled = false;
 
@@ -555,7 +587,7 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, mode = act
       if (!activeBookId && mode === "project-chat") {
         const state = useChatStore.getState();
         const currentSession = state.activeSessionId ? state.sessions[state.activeSessionId] : null;
-        if (currentSession?.bookId === null && currentSession.isDraft) {
+        if (currentSession?.bookId === null && (currentSession.isDraft || currentSession.sessionKind === "chat")) {
           return;
         }
       }
@@ -708,7 +740,7 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, mode = act
     });
   };
 
-  const handleProposedAction = async (details: ProposedActionDetails) => {
+  const handleProposedAction = useCallback(async (details: ProposedActionDetails) => {
     // Lock the proposal card so the production action can't be re-fired.
     markProposalResolved(details.execId, "confirmed");
     const targetPlayMode = details.targetSessionKind === "play"
@@ -739,9 +771,9 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, mode = act
       actionPayload: details.actionPayload,
       requestedSkills: details.requestedSkills,
     });
-  };
+  }, [markProposalResolved,activeSession?.playMode,activeSessionId,activeBookId,activeSession?.profileId,activeSession?.workId,sendMessage,createSession]);
 
-  const handleRejectProposedAction = async (details: ProposedActionDetails) => {
+  const handleRejectProposedAction = useCallback(async (details: ProposedActionDetails) => {
     markProposalResolved(details.execId, "rejected");
     if (!activeSessionId) return;
     autoScrollPinnedRef.current = true;
@@ -753,9 +785,9 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, mode = act
       sessionKind: currentSessionKind,
       actionSource: "button",
     });
-  };
+  }, [markProposalResolved,activeSessionId,isZh,activeBookId,currentSessionKind,sendMessage]);
 
-  const handleSelectNarrativeBranch = async (forecastId: string, branchId: string) => {
+  const handleSelectNarrativeBranch = useCallback(async (forecastId: string, branchId: string) => {
     if (!activeSessionId || !activeBookId) return;
     autoScrollPinnedRef.current = true;
     await sendMessage(
@@ -767,9 +799,9 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, mode = act
         actionSource: "button",
       },
     );
-  };
+  }, [activeSessionId,activeBookId,isZh,sendMessage]);
 
-  const handleRecheckNarrativeForecast = async (forecastId: string) => {
+  const handleRecheckNarrativeForecast = useCallback(async (forecastId: string) => {
     if (!activeSessionId || !activeBookId) return;
     autoScrollPinnedRef.current = true;
     await sendMessage(
@@ -781,7 +813,7 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, mode = act
         actionSource: "button",
       },
     );
-  };
+  }, [activeSessionId,activeBookId,isZh,sendMessage]);
 
   useEffect(() => { setPlayImageError(null); }, [activeSessionId]);
 
@@ -916,90 +948,17 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, mode = act
           </div>
         ) : (
           <div className="max-w-3xl mx-auto space-y-4">
-            {messages.map((msg, i) => (
-              <div key={`${msg.timestamp}-${i}`}>
-                {msg.role === "user" ? (
-                  /* User message */
-                  <ChatMessage role="user" kind={msg.kind} content={msg.content} timestamp={msg.timestamp} theme={theme} />
-                ) : msg.parts && msg.parts.length > 0 ? (
-                  /* Assistant message — parts-based rendering (chronological) */
-                  /* Merge consecutive utility tool parts into one group */
-                  <>
-                    {(() => {
-                      type RenderItem =
-                        | { kind: "thinking"; pi: number; part: Extract<typeof msg.parts[0], { type: "thinking" }> }
-                        | { kind: "text"; pi: number; part: Extract<typeof msg.parts[0], { type: "text" }> }
-                        | { kind: "tools"; parts: Array<Extract<typeof msg.parts[0], { type: "tool" }>>; startIdx: number };
-
-                      const items: RenderItem[] = [];
-                      for (let pi = 0; pi < msg.parts!.length; pi++) {
-                        const part = msg.parts![pi];
-                        if (part.type === "thinking") {
-                          items.push({ kind: "thinking", pi, part });
-                        } else if (part.type === "text") {
-                          items.push({ kind: "text", pi, part });
-                        } else if (part.type === "tool") {
-                          // Merge consecutive tool parts into one group
-                          const last = items[items.length - 1];
-                          if (last?.kind === "tools") {
-                            last.parts.push(part);
-                          } else {
-                            items.push({ kind: "tools", parts: [part], startIdx: pi });
-                          }
-                        }
-                      }
-
-                      return items.map((item) => {
-                        if (item.kind === "thinking") {
-                          return (
-                            <div key={`t-${item.pi}`} className="mb-2">
-                              <Reasoning defaultOpen={false} isStreaming={item.part.streaming}>
-                                <ReasoningTrigger />
-                                <ReasoningContent>{item.part.content}</ReasoningContent>
-                              </Reasoning>
-                            </div>
-                          );
-                        }
-                        if (item.kind === "tools") {
-                          return (
-                            <ToolExecutionSteps
-                              key={`x-${item.startIdx}`}
-                              executions={item.parts.map(p => p.execution)}
-                              onProposedAction={handleProposedAction}
-                              onRejectProposedAction={handleRejectProposedAction}
-                              onOpenFilmStudio={nav.toFilmStudio}
-                              onSelectNarrativeBranch={handleSelectNarrativeBranch}
-                              onRecheckNarrativeForecast={handleRecheckNarrativeForecast}
-                            />
-                          );
-                        }
-                        if (item.kind === "text" && item.part.content) {
-                          return (
-                            <ChatMessage
-                              key={`c-${item.pi}`}
-                              role="assistant"
-                              kind={msg.kind}
-                              content={item.part.content}
-                              timestamp={msg.timestamp}
-                              theme={theme}
-                            />
-                          );
-                        }
-                        return null;
-                      });
-                    })()}
-                  </>
-                ) : (
-                  /* Assistant message — fallback (no parts, e.g. error messages) */
-                  <ChatMessage
-                    role={msg.role}
-                    kind={msg.kind}
-                    content={msg.content}
-                    timestamp={msg.timestamp}
-                    theme={theme}
-                  />
-                )}
-              </div>
+            {firstVisibleMessage > 0 && (
+              <button type="button" className="block mx-auto px-4 py-2 rounded-lg text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+                onClick={loadEarlierMessages}>
+                {isZh ? "加载更早消息" : "Load earlier messages"} ({firstVisibleMessage})
+              </button>
+            )}
+            {messages.slice(firstVisibleMessage).map((msg,i) => (
+              <HistoryRow key={`${msg.timestamp}-${firstVisibleMessage+i}`} msg={msg} theme={theme}
+                onProposedAction={handleProposedAction} onRejectProposedAction={handleRejectProposedAction}
+                onOpenFilmStudio={nav.toFilmStudio} onSelectNarrativeBranch={handleSelectNarrativeBranch}
+                onRecheckNarrativeForecast={handleRecheckNarrativeForecast}/>
             ))}
 
             {/* Loading indicator — only when loading and no streaming activity */}
@@ -1149,7 +1108,7 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, mode = act
               <div className="flex items-center gap-2 px-3 py-2">
                 <button
                   type="button"
-                  onClick={() => setSkillPanelOpen((value) => !value)}
+                  onClick={() => {setSkillsRequested(true);setSkillPanelOpen(value=>!value);}}
                   disabled={loading || !activeSessionId}
                   className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border/50 transition-colors disabled:opacity-30 ${skillPanelOpen || selectedSkillIds.length > 0 ? "bg-primary/10 text-primary" : "text-muted-foreground hover:border-primary/40 hover:text-primary"}`}
                   title={isZh ? "添加 Skill" : "Add skill"}
@@ -1291,7 +1250,7 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, mode = act
       )}
 
       {isPlaySurface && playWorldId && (
-        <PlayHud
+        <Suspense fallback={null}><PlayHud
           sessionId={playWorldId}
           isStreaming={loading}
           isZh={isZh}
@@ -1299,9 +1258,9 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, mode = act
           onClose={() => setWorldPanelOpen(false)}
           imageSettings={playImageSettings}
           sessionTitle={activeSession?.title ?? null}
-        />
+        /></Suspense>
       )}
-      <ProjectArtifactDrawer />
+      {artifactPath && <Suspense fallback={null}><ProjectArtifactDrawer /></Suspense>}
     </div>
   );
 }

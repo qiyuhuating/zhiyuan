@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { GLOBAL_ENV_PATH } from "@actalk/inkos-core/utils/llm-env";
 import { isLLMApiFormat, type LLMApiFormat } from "@actalk/inkos-core/llm/api-format";
 import { loadSecrets } from "@actalk/inkos-core/llm/secrets";
 import { getAllEndpoints } from "@actalk/inkos-core/llm/providers/index";
@@ -131,7 +132,176 @@ export async function loadRawConfig(root: string): Promise<Record<string, unknow
 }
 
 
+interface EnvConfigSummary {
+  detected: boolean;
+  provider: string | null;
+  service?: string | null;
+  baseUrl: string | null;
+  model: string | null;
+  hasApiKey: boolean;
+}
+
+interface EnvConfigValues extends EnvConfigSummary {
+  apiKey: string | null;
+}
+
+interface EnvConfigStatus {
+  project: EnvConfigSummary;
+  global: EnvConfigSummary;
+  effectiveSource: "project" | "global" | null;
+  runtimeUsesEnv: false;
+}
+
+function unquoteEnvValue(value: string): string {
+  const trimmed = value.trim();
+  if ((trimmed.startsWith("\"") && trimmed.endsWith("\"")) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function toEnvConfigSummary(values: EnvConfigValues): EnvConfigSummary {
+  return {
+    detected: values.detected,
+    provider: values.provider,
+    service: values.service ?? null,
+    baseUrl: values.baseUrl,
+    model: values.model,
+    hasApiKey: values.hasApiKey,
+  };
+}
+
+async function readEnvConfigValues(path: string): Promise<EnvConfigValues> {
+  try {
+    const raw = await readFile(path, "utf-8");
+    const values = new Map<string, string>();
+
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const match = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+      if (!match) continue;
+      const [, key, value] = match;
+      values.set(key, unquoteEnvValue(value));
+    }
+
+    const provider = values.get("INKOS_LLM_PROVIDER") ?? null;
+    const service = values.get("INKOS_LLM_SERVICE") ?? null;
+    const baseUrl = values.get("INKOS_LLM_BASE_URL") ?? null;
+    const model = values.get("INKOS_LLM_MODEL") ?? null;
+    const apiKey = values.get("INKOS_LLM_API_KEY") ?? "";
+    const detected = Boolean(provider || service || baseUrl || model || apiKey);
+
+    return {
+      detected,
+      provider,
+      service,
+      baseUrl,
+      model,
+      hasApiKey: apiKey.length > 0,
+      apiKey: apiKey.length > 0 ? apiKey : null,
+    };
+  } catch {
+    return {
+      detected: false,
+      provider: null,
+      service: null,
+      baseUrl: null,
+      model: null,
+      hasApiKey: false,
+      apiKey: null,
+    };
+  }
+}
+
+export async function readEnvConfigStatus(root: string): Promise<EnvConfigStatus> {
+  const project = await readEnvConfigValues(join(root, ".env"));
+  const global = await readEnvConfigValues(GLOBAL_ENV_PATH);
+  return {
+    project: toEnvConfigSummary(project),
+    global: toEnvConfigSummary(global),
+    effectiveSource: project.detected ? "project" : global.detected ? "global" : null,
+    runtimeUsesEnv: false,
+  };
+}
+
+export async function readEffectiveEnvConfigValues(root: string): Promise<{ source: "project" | "global"; values: EnvConfigValues } | null> {
+  const project = await readEnvConfigValues(join(root, ".env"));
+  if (project.detected) return { source: "project", values: project };
+  const global = await readEnvConfigValues(GLOBAL_ENV_PATH);
+  if (global.detected) return { source: "global", values: global };
+  return null;
+}
+
+export function serviceConfigKey(entry: ServiceConfigEntry): string {
+  return entry.service === "custom" ? `custom:${entry.name ?? "Custom"}` : entry.service;
+}
+
+export function normalizeConfigSource(value: unknown): "studio" | "env" {
+  return value === "studio" ? "studio" : "env";
+}
+
 export function registerServiceRead(app: Hono, root: string): void {
+  app.get("/api/v1/services/config", async (c) => {
+    const config = await loadRawConfig(root);
+    const llm = (config.llm as Record<string, unknown> | undefined) ?? {};
+    const services = normalizeServiceConfig(llm.services);
+    const envConfig = await readEnvConfigStatus(root);
+    return c.json({
+      services,
+      service: typeof llm.service === "string" ? llm.service : null,
+      defaultModel: llm.defaultModel ?? null,
+      configSource: "studio" as const,
+      storedConfigSource: normalizeConfigSource(llm.configSource),
+      envConfig,
+    });
+  });
+
+  app.get("/api/v1/services/models", async (c) => {
+    const secrets = await loadSecrets(root);
+    const config = await loadRawConfig(root).catch(() => ({} as Record<string, unknown>));
+    const configuredServices = normalizeServiceConfig(
+      (config.llm as Record<string, unknown> | undefined)?.services,
+    );
+    const configuredById = new Map(configuredServices.map((entry) => [serviceConfigKey(entry), entry]));
+    const endpoints = getAllEndpoints()
+      .filter((ep) => {
+        if (ep.id === "custom") return false;
+        const configured = configuredById.has(ep.id);
+        const optional = isApiKeyOptionalForEndpoint({
+          provider: resolveServiceProviderFamily(ep.id) ?? "openai",
+          baseUrl: resolveServicePreset(ep.id)?.baseUrl ?? ep.baseUrl,
+        });
+        return Boolean(secrets.services[ep.id]?.apiKey) || (optional && configured);
+      });
+
+    const llm = (config.llm as Record<string, unknown> | undefined) ?? {};
+    const defaultModel = typeof llm.defaultModel === "string" ? llm.defaultModel.trim() : "";
+    const defaultService = typeof llm.service === "string" ? llm.service.trim() : "";
+
+    const groups = endpoints.map((ep) => {
+      const staticModels = ep.models
+        .filter((m) => m.enabled !== false)
+        .filter((m) => isTextChatModelId(m.id));
+      const configuredModels = configuredById.get(ep.id)?.models ?? [];
+      const preferredModel = defaultService === ep.id && defaultModel ? [defaultModel] : [];
+      const models = mergeServiceModelIds(staticModels.map((model) => model.id), configuredModels, preferredModel)
+        .map((id) => {
+          const known = staticModels.find((model) => model.id.toLowerCase() === id.toLowerCase());
+          return {
+            id,
+            name: id,
+            ...(typeof known?.maxOutput === "number" ? { maxOutput: known.maxOutput } : {}),
+            ...(known && known.contextWindowTokens > 0 ? { contextWindow: known.contextWindowTokens } : {}),
+          };
+        });
+      return { service: ep.id, label: ep.label, models };
+    });
+
+    return c.json({ groups });
+  });
+
+
   app.get("/api/v1/services", async (c) => {
     const secrets = await loadSecrets(root);
     const endpoints = getAllEndpoints().filter((ep) => ep.id !== "custom");
