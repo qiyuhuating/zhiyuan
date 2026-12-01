@@ -1,6 +1,6 @@
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { GLOBAL_ENV_PATH } from "./utils.js";
+import { NODE_PIN_VERSION } from "./runtime-requirements.js";
 
 export interface ProjectBootstrapOptions {
   readonly language?: "zh" | "en";
@@ -9,6 +9,7 @@ export interface ProjectBootstrapOptions {
 
 async function hasGlobalConfig(): Promise<boolean> {
   try {
+    const { GLOBAL_ENV_PATH } = await import("@actalk/inkos-core/utils/llm-env");
     const content = await readFile(GLOBAL_ENV_PATH, "utf-8");
     return content.includes("INKOS_LLM_API_KEY=") && !content.includes("your-api-key-here");
   } catch {
@@ -146,8 +147,8 @@ export async function initializeProjectDirectory(
   await Promise.all([
     writeMaybe(join(projectDir, ".env"), buildProjectEnvTemplate(globalConfigured), overwriteSupportFiles),
     ensureProjectGitignore(projectDir),
-    writeMaybe(join(projectDir, ".nvmrc"), "22\n", overwriteSupportFiles),
-    writeMaybe(join(projectDir, ".node-version"), "22\n", overwriteSupportFiles),
+    writeMaybe(join(projectDir, ".nvmrc"), `${NODE_PIN_VERSION}\n`, overwriteSupportFiles),
+    writeMaybe(join(projectDir, ".node-version"), `${NODE_PIN_VERSION}\n`, overwriteSupportFiles),
   ]);
 }
 

@@ -1,0 +1,219 @@
+[
+  {
+    "title": "The Brass Key",
+    "goal": "Mara accepts the key but refuses to open the sluice before the second bell.",
+    "content": "The river had climbed to the third notch of the quay ladder when Ivo arrived. He pressed a brass key into Mara's palm. The metal was warm from his pocket.\n\n\"The western sluice sticks,\" he said. \"Wait for the second bell. The lower streets need time to empty.\"\n\nMara tucked the key inside her glove. Across the water, a woman was dragging a chest up the steps of a flooded shop. The first bell rang, and the woman stopped to listen. A boy ran past her carrying two shoes tied together by their laces.\n\nA watchman asked Mara to open the sluice immediately. She shook her head. Ivo had drawn the evacuation route on the back of a flour sack, and the shop steps were still marked as occupied. If she opened the gate now, the water would enter the lane before the boy reached higher ground.\n\nShe stood beside the locked wheel, watching the ladder disappear one rung at a time. The brass key remained in Mara's glove.",
+    "events": [
+      {
+        "id": "key-transfer",
+        "description": "Ivo entrusts the sluice key to Mara",
+        "evidence": "He pressed a brass key into Mara's palm.",
+        "participants": [
+          "mara",
+          "ivo",
+          "key"
+        ],
+        "causes": []
+      }
+    ],
+    "entities": [
+      {
+        "id": "mara",
+        "kind": "character",
+        "name": "Mara",
+        "evidence": "He pressed a brass key into Mara's palm.",
+        "aliases": []
+      },
+      {
+        "id": "ivo",
+        "kind": "character",
+        "name": "Ivo",
+        "evidence": "The river had climbed to the third notch of the quay ladder when Ivo arrived.",
+        "aliases": []
+      },
+      {
+        "id": "key",
+        "kind": "object",
+        "name": "brass key",
+        "evidence": "He pressed a brass key into Mara's palm.",
+        "aliases": []
+      }
+    ],
+    "facts": [
+      {
+        "subject": "brass key",
+        "subjectId": "key",
+        "predicate": "holder",
+        "object": "Mara",
+        "objectEntityId": "mara"
+      }
+    ],
+    "summary": "Ivo gives Mara the key; she waits for evacuation."
+  },
+  {
+    "title": "The Name on the Wall",
+    "goal": "Reveal Mara's alias and establish the evacuation signal.",
+    "content": "The watchman came back with a list of the houses that had been cleared. Rain had blurred the bottom three names. He called, \"Wren!\" and Mara turned. Wren was the name she had used when she worked the night boats; nobody on the quay had called her that for years.\n\nTogether they climbed the stairs above the lower lane. The boy with the shoes was sitting on the landing, rubbing his bare feet. The woman with the chest had left it halfway up the stairs. She was holding the door for her neighbour instead.\n\nMara counted them twice. She sent the watchman to check the last cellar while she waited beside the bell rope. When he came back, he held up both hands: the cellar was empty.\n\nBecause Ivo had entrusted her with the key and ordered her to wait for the second bell, Mara did not touch the wheel until the last cellar was confirmed empty. She pulled the rope. The second bell rang, and people on the landing began to cheer. She did not join them. The locked wheel was still below, with the key in her glove.",
+    "events": [
+      {
+        "id": "evacuation",
+        "description": "The lower lane is cleared and the second bell rings",
+        "evidence": "The second bell rang, and people on the landing began to cheer.",
+        "participants": [
+          "mara"
+        ],
+        "causes": [
+          {
+            "eventId": "key-transfer",
+            "evidence": "Because Ivo had entrusted her with the key and ordered her to wait for the second bell, Mara did not touch the wheel until the last cellar was confirmed empty."
+          }
+        ]
+      }
+    ],
+    "entities": [
+      {
+        "id": "mara",
+        "kind": "character",
+        "name": "Mara",
+        "evidence": "He called, \"Wren!\" and Mara turned.",
+        "aliases": [
+          {
+            "name": "Wren",
+            "evidence": "Wren was the name she had used when she worked the night boats; nobody on the quay had called her that for years."
+          }
+        ]
+      }
+    ],
+    "facts": [
+      {
+        "subject": "Mara",
+        "subjectId": "mara",
+        "predicate": "evacuation confirmed",
+        "object": "yes"
+      }
+    ],
+    "summary": "Mara is revealed to be Wren; she signals clearance of the lower lane."
+  },
+  {
+    "title": "The Jammed Wheel",
+    "goal": "Open the gate only after the signal; injure Mara's left hand.",
+    "content": "The second bell was still sounding when Mara reached the wheel. She took the brass key from her glove and turned it in the lock. Rust fell in brown flakes onto the stone.\n\nBecause the second bell had confirmed the evacuation, she could finally release the gate. The wheel resisted. She leaned her shoulder against one spoke and pushed with both hands. A sudden movement trapped her left hand between the spoke and the iron frame.\n\nShe pulled free. Blood ran from her left palm into the cuff of her coat. The watchman wanted to fetch a doctor, but the wheel was already moving. Mara told him to keep his distance and let the mechanism finish its turn.\n\nWater rushed through the opened western sluice. The ladder began to emerge from the river. Mara held her injured left hand against her chest and wrapped the key in a strip torn from her right sleeve. She could hear people above the stairs calling for Wren. This time she answered.",
+    "events": [
+      {
+        "id": "gate-open",
+        "description": "Mara releases the gate mechanism after the evacuation",
+        "evidence": "Because the second bell had confirmed the evacuation, she could finally release the gate.",
+        "participants": [
+          "mara",
+          "key"
+        ],
+        "causes": [
+          {
+            "eventId": "evacuation",
+            "evidence": "Because the second bell had confirmed the evacuation, she could finally release the gate."
+          }
+        ]
+      },
+      {
+        "id": "hand-injury",
+        "description": "The jammed wheel injures Mara's left hand",
+        "evidence": "A sudden movement trapped her left hand between the spoke and the iron frame.",
+        "participants": [
+          "mara"
+        ],
+        "causes": [
+          {
+            "eventId": "gate-open",
+            "evidence": "She leaned her shoulder against one spoke and pushed with both hands."
+          }
+        ]
+      }
+    ],
+    "entities": [],
+    "facts": [
+      {
+        "subject": "Mara",
+        "subjectId": "mara",
+        "predicate": "left hand",
+        "object": "injured"
+      },
+      {
+        "subject": "Mara",
+        "subjectId": "mara",
+        "predicate": "sluice",
+        "object": "open"
+      }
+    ],
+    "summary": "The evacuated lane is safe when Mara opens the gate; her left palm is injured."
+  },
+  {
+    "title": "A Receipt for the Key",
+    "goal": "Transfer the key back to Ivo while keeping the injury persistent.",
+    "content": "At dawn Ivo was waiting outside the infirmary. Mara could not close the fingers of her left hand, so she untied the strip of cloth with her teeth and held out the brass key in her right hand.\n\n\"It belongs to the quay,\" Ivo said.\n\n\"Then put that in the ledger.\"\n\nHe accepted the brass key from Mara and wrote a receipt with the date and the name Wren. She asked him to add her proper name beneath it. He did so, without asking why.\n\nMara had finished opening the sluice, so she had no further authority to hold its key. That was why she had returned it. Ivo could now lock the controls against an unauthorized second opening. He took the receipt to the watchman's office and pinned a copy beside the evacuation list. The original went into Mara's coat.\n\nShe watched him leave. Her left palm still hurt beneath the fresh bandage. Outside, the woman from the flooded shop was sitting on her chest, eating bread. She broke off a piece for Mara and moved her feet to make room on the lid.",
+    "events": [
+      {
+        "id": "key-return",
+        "description": "Mara returns the key to Ivo",
+        "evidence": "He accepted the brass key from Mara and wrote a receipt with the date and the name Wren.",
+        "participants": [
+          "mara",
+          "ivo",
+          "key"
+        ],
+        "causes": [
+          {
+            "eventId": "gate-open",
+            "evidence": "Mara had finished opening the sluice, so she had no further authority to hold its key. That was why she had returned it."
+          }
+        ]
+      }
+    ],
+    "entities": [],
+    "facts": [
+      {
+        "subject": "brass key",
+        "subjectId": "key",
+        "predicate": "holder",
+        "object": "Ivo",
+        "objectEntityId": "ivo"
+      }
+    ],
+    "summary": "Mara returns the key, receives a receipt in both names, and retains her injured hand."
+  },
+  {
+    "title": "The Empty Glove",
+    "goal": "Resolve the consequence without giving Mara the returned key or healing her hand.",
+    "content": "Three days later, the council asked Mara to testify. The clerk read the receipt aloud and paused over the name Wren.\n\n\"That is me,\" she said, holding up her right hand. Her left was still bandaged.\n\nA merchant insisted that the western gate had been opened before the lower lane was cleared. Mara asked for the evacuation list. The watchman brought the copy Ivo had pinned to the office wall, with the second bell entered beside the final cellar inspection. The merchant read it in silence.\n\nBecause the receipt and the evacuation list agreed, the council withdrew its accusation against Mara. Ivo placed the brass key on the clerk's table, then took it back to the quay's locked cabinet. Mara left the chamber with only the receipt in her coat. She had no key to give away.\n\nAt the landing, the boy with the shoes was practicing knots. He offered to tie her glove for her. She let him. The river was low enough now to expose every rung of the ladder.",
+    "events": [
+      {
+        "id": "vindication",
+        "description": "The council clears Mara after examining the evacuation evidence",
+        "evidence": "Because the receipt and the evacuation list agreed, the council withdrew its accusation against Mara.",
+        "participants": [
+          "mara",
+          "ivo"
+        ],
+        "causes": [
+          {
+            "eventId": "evacuation",
+            "evidence": "The watchman brought the copy Ivo had pinned to the office wall, with the second bell entered beside the final cellar inspection."
+          },
+          {
+            "eventId": "key-return",
+            "evidence": "Because the receipt and the evacuation list agreed, the council withdrew its accusation against Mara."
+          }
+        ]
+      }
+    ],
+    "entities": [],
+    "facts": [
+      {
+        "subject": "Mara",
+        "subjectId": "mara",
+        "predicate": "council accusation",
+        "object": "withdrawn"
+      }
+    ],
+    "summary": "The receipt and evacuation record clear Mara; Ivo retains control of the key and her hand remains bandaged."
+  }
+]

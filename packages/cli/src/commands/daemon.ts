@@ -13,18 +13,23 @@ export const upCommand = new Command("up")
   .action(async (opts) => {
     let logStream: WriteStream | undefined;
     let pidPath: string | undefined;
+    let scheduler: Scheduler | undefined;
+    let shutdown: (()=>void) | undefined;
+    let ownsPid = false;
+    let failed = false;
     try {
       const config = await loadConfig();
       const root = findProjectRoot();
 
-      // Check if already running
+      // Atomically acquire the PID file; never remove a different daemon's file.
       pidPath = join(root, PID_FILE);
       try {
-        const existingPid = await readFile(pidPath, "utf-8");
-        logError(`Daemon already running (PID: ${existingPid.trim()}). Run 'inkos down' first.`);
-        process.exit(1);
-      } catch {
-        // No PID file, good
+        await writeFile(pidPath, String(process.pid), {encoding:"utf-8",flag:"wx"});
+        ownsPid = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        const existingPid = await readFile(pidPath,"utf-8");
+        throw new Error(`Daemon already running (PID: ${existingPid.trim()}). Run 'inkos down' first.`);
       }
 
       log("Starting InkOS daemon...");
@@ -33,14 +38,11 @@ export const upCommand = new Command("up")
       log(`  Max concurrent books: ${config.daemon.maxConcurrentBooks}`);
       log("");
 
-      // Write PID file
-      await writeFile(pidPath, String(process.pid), "utf-8");
-
       // File logging for daemon
       const logPath = join(root, "inkos.log");
       logStream = createWriteStream(logPath, { flags: "a" });
 
-      const scheduler = new Scheduler({
+      scheduler = new Scheduler({
         ...buildPipelineConfig(config, root, { logFile: logStream, quiet: opts.quiet }),
         radarCron: config.daemon.schedule.radarCron,
         writeCron: config.daemon.schedule.writeCron,
@@ -57,42 +59,39 @@ export const upCommand = new Command("up")
         },
       });
 
-      // Handle shutdown
-      const shutdown = async () => {
-        log("\nShutting down daemon...");
-        scheduler.stop();
-        logStream?.end();
-        const currentPidPath = pidPath;
-        if (currentPidPath !== undefined) {
-          try {
-            await unlink(currentPidPath);
-          } catch {
-            // ignore
+      const stopped = new Promise<void>(resolve=>{
+        shutdown = ()=>{
+          scheduler!.stop();
+          resolve();
+        };
+      });
+      process.on("SIGINT",shutdown!);
+      process.on("SIGTERM",shutdown!);
+      await scheduler.start();
+      if(scheduler.isRunning) log("Daemon running. Press Ctrl+C to stop.");
+      await stopped;
+    } catch (error) {
+      failed = true;
+      logError(`Failed to start daemon: ${error}`);
+    } finally {
+      if(shutdown) {
+        process.removeListener("SIGINT",shutdown);
+        process.removeListener("SIGTERM",shutdown);
+      }
+      scheduler?.stop();
+      await scheduler?.drain();
+      logStream?.end();
+      if(ownsPid && pidPath) {
+        try { await unlink(pidPath); }
+        catch(error) {
+          if((error as NodeJS.ErrnoException).code!=="ENOENT") {
+            failed=true;
+            logError(`Failed to remove daemon PID file: ${error}`);
           }
         }
-        process.exit(0);
-      };
-
-      process.on("SIGINT", shutdown);
-      process.on("SIGTERM", shutdown);
-
-      await scheduler.start();
-      log("Daemon running. Press Ctrl+C to stop.");
-
-      // Keep process alive
-      await new Promise(() => {});
-    } catch (e) {
-      logStream?.end();
-      if (pidPath !== undefined) {
-        try {
-          await unlink(pidPath);
-        } catch {
-          // ignore
-        }
       }
-      logError(`Failed to start daemon: ${e}`);
-      process.exit(1);
     }
+    if(failed) process.exit(1);
   });
 
 export const downCommand = new Command("down")
@@ -105,12 +104,14 @@ export const downCommand = new Command("down")
       const pid = (await readFile(pidPath, "utf-8")).trim();
       try {
         process.kill(parseInt(pid, 10), "SIGTERM");
-        log(`Daemon (PID: ${pid}) stopped.`);
-      } catch {
+        log(`Daemon (PID: ${pid}) stopping; waiting for admitted tasks to drain.`);
+      } catch(error) {
+        if((error as NodeJS.ErrnoException).code!=="ESRCH") throw error;
         log(`Daemon (PID: ${pid}) not found. Cleaning up.`);
+        await unlink(pidPath);
       }
-      try { await unlink(pidPath); } catch { /* already cleaned up by daemon */ }
-    } catch {
-      log("No daemon running.");
+    } catch(error) {
+      if((error as NodeJS.ErrnoException).code==="ENOENT") log("No daemon running.");
+      else {logError(String(error));process.exitCode=1;}
     }
   });

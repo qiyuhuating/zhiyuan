@@ -1,3 +1,4 @@
+import { closeStorySearchWorker } from "../retrieval/story-search.js";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import {readFileSync} from 'node:fs';
 import { tmpdir } from "node:os";
@@ -31,6 +32,7 @@ describe("long-form harness mini-flow", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    await closeStorySearchWorker();
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   });
 
@@ -93,7 +95,7 @@ describe("long-form harness mini-flow", () => {
       const name=body.tools[0].function.name;
       const delta=chapterOutput(1).runtimeStateDelta!;
       const {chapter:_chapter,...summary}=delta.chapterSummary!;
-      const result=name==='submit_chapter_review'?{summary:'Reviewed the chapter.',observations:[]}:{postSettlement:'The witness leaves.',factOps:delta.factOps,hookOps:delta.hookOps,newHookCandidates:[],chapterSummary:summary};
+      const result=name==='submit_literary_review'?{decision:'pass',repairScope:'local',summary:'The chapter uses an observable departure.',observations:[{code:'concrete-action',summary:'The witness departs in the scene.',assessment:'observation',category:'quality',sourceRefs:[{sourceId:'chapter-1',startLine:1,endLine:1}]}]}:name==='submit_chapter_review'?{summary:'Reviewed the chapter.',observations:[]}:{postSettlement:'The witness leaves.',factOps:delta.factOps,hookOps:delta.hookOps,newHookCandidates:[],chapterSummary:summary};
       calls++;res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({choices:[{finish_reason:'tool_calls',message:{tool_calls:[{id:'settle-'+calls,type:'function',function:{name,arguments:JSON.stringify(result)}}]}}]}));
     });
     server.listen(0,'127.0.0.1');await once(server,'listening');
@@ -135,7 +137,7 @@ describe("long-form harness mini-flow", () => {
       expect((await state.loadChapterIndex('replay')).map(c=>c.number)).toEqual([1]);
       expect(await readFile(planPath)).toEqual(plan);
       expect(composer.mock.calls.map(([request])=>request.chapterNumber)).toEqual([1,1,1]);
-      expect(calls).toBe(3);
+      expect(calls).toBe(4);
     }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
   },20000);
 

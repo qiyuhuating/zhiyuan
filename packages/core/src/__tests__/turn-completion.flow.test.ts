@@ -3,12 +3,12 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
-import { runAgentSession, abortAgentSession } from "../agent/agent-session.js";
+import { expect, it, describe } from "vitest";
+import { runAgentSession, abortAgentSession, turnHasObservableOutcome } from "../agent/agent-session.js";
 import { loadBookSession } from "../interaction/book-session-store.js";
 import { readTranscriptEvents } from "../interaction/session-transcript.js";
 import { listWorkManifests } from "../harness/work-store.js";
-import type { Model } from "@mariozechner/pi-ai";
+import { type Model } from "@mariozechner/pi-ai";
 
 it("answers a question, rejects an unevidenced delivery, creates a Work and restores its explicit completion", async () => {
   const root = await mkdtemp(join(tmpdir(), "inkos-turn-completion-"));
@@ -123,3 +123,21 @@ it("retries an interrupted model message once without executing its provisional 
     abortAgentSession(root,'interrupted');upstream.closeAllConnections();await new Promise<void>((resolve,reject)=>upstream.close(error=>error?reject(error):resolve()));await rm(root,{recursive:true,force:true});
   }
 },20000);
+
+describe('agent-turn-outcome',()=>{
+describe("agent turn completion evidence", () => {
+  it("requires text or a structured tool outcome", () => {
+    expect({
+      empty: turnHasObservableOutcome([
+        { role: "assistant", content: [], stopReason: "stop" } as never,
+      ]),
+      text: turnHasObservableOutcome([
+        { role: "assistant", content: [{ type: "text", text: "ready" }], stopReason: "stop" } as never,
+      ]),
+      tool: turnHasObservableOutcome([
+        { role: "toolResult", toolCallId: "call-1", toolName: "write", content: [] } as never,
+      ]),
+    }).toEqual({ empty: false, text: true, tool: true });
+  });
+});
+});

@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
-import {
-  LocalSearchIndex,
-  splitMarkdownForSearch,
-  tokenizeSearchText,
-} from "../retrieval/local-search.js";
+import { LocalSearchIndex, splitMarkdownForSearch, tokenizeSearchText, type SearchDocument } from "../retrieval/local-search.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 describe("LocalSearchIndex", () => {
   it("retrieves Chinese and English evidence with FTS5 BM25", () => {
@@ -100,4 +99,66 @@ describe("LocalSearchIndex", () => {
     expect(markdown.slice(segments[1]!.charStart, segments[1]!.charEnd)).toBe("司机拒绝签字。");
     expect(tokenizeSearchText("师债 mentor-debt")).toEqual(expect.arrayContaining(["师债", "mentor-debt"]));
   });
+
+  it("preserves compound tokens on long unbroken prose", () => {
+    const prose = "冷库账页签收单".repeat(2000);
+    expect(tokenizeSearchText(prose + " mentor-debt").at(-1)).toBe("mentor-debt");
+    const compounds = tokenizeSearchText("abc-def ghi_jkl abc--def ＡＢ－ＣＤ 汉字_编号");
+    expect(compounds).toEqual(expect.arrayContaining(["abc-def", "ghi_jkl", "ab-cd", "汉字_编号"]));
+    expect(compounds).not.toContain("abc--def");
+  });
+
+  it("skips unchanged scope builds and invalidates revisions when rows change", () => {
+    const index = new LocalSearchIndex(":memory:");
+    let builds = 0;
+    const document = { id: "a", scope: "story", kind: "hook", source: "a.md", title: "导师", body: "誓令碎片" };
+    const build = () => { builds++; return [document]; };
+    try {
+      index.refreshScope("story", "rev1", build);
+      index.refreshScope("story", "rev1", build);
+      expect(builds).toBe(1);
+      expect(index.search("导师", { scope: "story" })[0]?.id).toBe("a");
+      index.replaceScope("story", []);
+      index.refreshScope("story", "rev1", build);
+      expect(builds).toBe(2);
+      index.refreshScope("story", undefined, build);
+      index.refreshScope("story", "rev1", build);
+      expect(builds).toBe(4);
+    } finally {
+      index.close();
+    }
+  });
+
+});
+
+describe('story-memory-index',()=>{
+it("reconciles changed and deleted story documents across connections and preserves ranking", async () => {
+  const root = await mkdtemp(join(tmpdir(), "story-index-"));
+  const path = join(root, "memory.db");
+  const scope = "story-memory";
+  const a: SearchDocument = {id:"a",scope,kind:"chapter-summary",source:"a.md",title:"旧账册",body:"林月找到了失踪导师的信",metadata:{chapter:1}};
+  const b: SearchDocument = {...a,id:"b",source:"b.md",title:"导师",body:"导师留下誓令",metadata:{chapter:2}};
+  const options = {scope,limit:200};
+  const query = "导师 林月";
+  try {
+    let index = new LocalSearchIndex(path);
+    try {
+      index.refreshDocumentScope(scope,[a,b]);
+      expect(index.searchRanks(query,options)).toEqual(index.search(query,options).map(({id,score})=>({id,score})));
+    } finally { index.close(); }
+    index = new LocalSearchIndex(path);
+    try {
+      const changed = {...a,body:"林月发现蓝色戒指"};
+      index.refreshDocumentScope(scope,[changed]);
+      expect(index.search("誓令",options)).toEqual([]);
+      expect(index.search("戒指",options)[0]?.body).toBe(changed.body);
+      index.replaceScope(scope,[b]);
+      index.refreshDocumentScope(scope,[changed]);
+      expect(index.search("誓令",options)).toEqual([]);
+      expect(index.search("戒指",options)[0]?.id).toBe("a");
+      index.refreshDocumentScope(scope,[]);
+      expect(index.search("戒指",options)).toEqual([]);
+    } finally { index.close(); }
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
 });

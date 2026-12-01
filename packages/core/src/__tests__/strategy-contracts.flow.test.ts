@@ -106,9 +106,12 @@ it("snapshots committed SQLite state while its WAL connection remains open", asy
   const db = new DatabaseSync(join(root,base,"play.db"));
   db.exec("PRAGMA journal_mode=WAL; CREATE TABLE state(value TEXT); INSERT INTO state VALUES ('committed');");
   try {
+    await mkdir(join(root,base,"story"),{recursive:true});
+    await writeFile(join(root,base,"story/memory.db"),"interrupted rebuildable index");
     const work = await syncWorkSourceArtifacts({projectRoot:root,workId:"fixture",accept:true});
     const current = work.artifacts.flatMap(a=>a.revisions.filter(r=>r.id===a.currentRevisionId));
     expect(current.some(r=>r.path.endsWith("-wal")||r.path.endsWith("-shm"))).toBe(false);
+    expect(current.some(r=>r.path==="source/story/memory.db")).toBe(false);
     const revision = current.find(r=>r.path==='source/play.db')!;
     const snapshot = new DatabaseSync(join(root,'works/fixture',revision.snapshotPath!),{readOnly:true});
     try { expect(snapshot.prepare("SELECT value FROM state").get()?.value).toBe("committed"); }
@@ -116,6 +119,8 @@ it("snapshots committed SQLite state while its WAL connection remains open", asy
     const unchanged = await syncWorkSourceArtifacts({projectRoot:root,workId:"fixture",accept:true});
     expect(unchanged.artifacts.find(a=>a.revisions.some(r=>r.path==='source/play.db'))?.currentRevisionId).toBe(revision.id);
     const baseline=await captureWorkSourceState(root,"fixture");
+    expect(baseline.has("source/story/memory.db")).toBe(false);
+    await writeFile(join(root,base,"story/memory.db"),"another index revision");
     expect(await changedWorkSourcePaths(root,"fixture",baseline)).toEqual([]);
     db.exec("INSERT INTO state VALUES ('later');");
     const changed=await changedWorkSourcePaths(root,"fixture",baseline);

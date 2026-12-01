@@ -10,6 +10,7 @@ export const ChapterMetaSchema = z.object({
   updatedAt: z.string().datetime(),
   observations: z.array(ObservationSchema),
   provenance: z.enum(["generated", "imported", "edited"]),
+  editorialStatus: z.enum(["draft","passed","needs_revision","unavailable"]).optional(),
   lengthTelemetry: LengthTelemetrySchema.optional(),
   tokenUsage: z.object({
     promptTokens: z.number().int(),

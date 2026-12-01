@@ -1,20 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useApi } from "../hooks/use-api";
 import { useNewSSEMessages, type SSEMessage } from "../hooks/use-sse";
 import { applyBookCollectionEvent, shouldRefetchBookCollections, shouldRefetchDaemonStatus } from "../hooks/use-book-activity";
 import type { TFunction } from "../hooks/use-i18n";
-import { tr } from "../lib/app-language";
+import { getAppLanguage, tr, type AppLanguage } from "../lib/app-language";
 import { setProjectChatSessionId } from "../pages/chat-page-state";
 import { useChatStore } from "../store/chat";
-import type { ChatRequestedIntent } from "../store/chat/types";
+import type { ChatRequestedIntent, ChatStore, SessionRuntime } from "../store/chat/types";
 import { ConfirmDialog } from "./ConfirmDialog";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "./ui/dialog";
+
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -51,6 +45,8 @@ import {
 } from "lucide-react";
 import { InkosLogo } from "./InkosLogo";
 
+const SessionRenameDialog = lazy(() => import("./SessionRenameDialog"));
+
 // 历史记录里的会话混装多种类型（chat / short / play / book-create），用图标区分。
 function SessionKindIcon({ kind, className }: { readonly kind?: string; readonly className?: string }) {
   const Icon =
@@ -75,6 +71,7 @@ interface BookSummary {
 interface Nav {
   toDashboard: () => void;
   toChat: () => void;
+  prepareChat?: () => void;
   toBook: (id: string) => void;
   toBookCreate: () => void;
   toServices: () => void;
@@ -89,6 +86,155 @@ interface Nav {
   toFilmStudio: (id: string) => void;
 }
 
+type SidebarSession = Pick<SessionRuntime, "sessionId" | "title" | "sessionKind" | "isStreaming" | "isDraft"> & {
+  readonly firstUserText: string;
+  readonly hasMessages: boolean;
+};
+
+function createSidebarSessionSelector() {
+  let source: ChatStore["sessions"] | undefined;
+  let result: Record<string, SidebarSession> = {};
+  return (state: ChatStore): Record<string, SidebarSession> => {
+    if (source === state.sessions) return result;
+    const next: Record<string, SidebarSession> = {};
+    let changed = Object.keys(result).length !== Object.keys(state.sessions).length;
+    for (const [id, session] of Object.entries(state.sessions)) {
+      const previous = result[id];
+      if (source?.[id] === session && previous) {
+        next[id] = previous;
+        continue;
+      }
+      const firstUserText = session.title ? "" : session.messages.find(message => message.role === "user")?.content?.trim() ?? "";
+      const hasMessages = session.messages.length > 0;
+      if (previous && previous.title === session.title && previous.sessionKind === session.sessionKind &&
+          previous.isStreaming === session.isStreaming && previous.isDraft === session.isDraft &&
+          previous.firstUserText === firstUserText && previous.hasMessages === hasMessages) {
+        next[id] = previous;
+      } else {
+        changed = true;
+        next[id] = {sessionId:session.sessionId,title:session.title,sessionKind:session.sessionKind,
+          isStreaming:session.isStreaming,isDraft:session.isDraft,firstUserText,hasMessages};
+      }
+    }
+    source = state.sessions;
+    if (changed) result = next;
+    return result;
+  };
+}
+
+const EMPTY_BOOK_SESSIONS: ReadonlyArray<SidebarSession> = [];
+const SidebarBookRow = memo(function SidebarBookRow({
+  book, bookSessions, isActiveBook, isExpanded, activeSessionId,
+  onToggle, onOpen, onOpenSession, onCreate, onRename, onDelete,
+}: {
+  book: BookSummary;
+  bookSessions: ReadonlyArray<SidebarSession>;
+  isActiveBook: boolean;
+  isExpanded: boolean;
+  activeSessionId: string | null;
+  language: AppLanguage;
+  onToggle: (id: string) => void;
+  onOpen: (id: string) => void;
+  onOpenSession: (bookId: string, sessionId: string) => void;
+  onCreate: (id: string) => void;
+  onRename: (sessionId: string, label: string, title: string | null) => void;
+  onDelete: (sessionId: string, label: string) => void;
+}) {
+  return (
+    <div>
+      {/* 书名行：箭头展开；标题进入该书，避免聊天区停留在上一本文稿。 */}
+      <div className="group/book flex items-center">
+        <button
+          type="button"
+          aria-label={isExpanded ? tr(`折叠 ${book.title}`, `Collapse ${book.title}`) : tr(`展开 ${book.title}`, `Expand ${book.title}`)}
+          onClick={() => onToggle(book.id)}
+          className="flex h-8 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 hover:bg-secondary/30 hover:text-foreground transition-colors"
+        >
+          <ChevronRight
+            size={12}
+            className={`transition-transform ${isExpanded ? "rotate-90" : ""}`}
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => onOpen(book.id)}
+          className={`flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-2 rounded-md text-[15px] leading-6 transition-colors ${
+            isActiveBook ? "text-foreground font-medium" : "text-muted-foreground hover:text-foreground hover:bg-secondary/30"
+          }`}
+        >
+          <FolderOpen size={14} className="shrink-0 text-muted-foreground/60" />
+          <span className="truncate flex-1 text-left">{book.title}</span>
+        </button>
+      </div>
+
+      {/* 展开后才显示 session 列表 + 新建按钮 */}
+      <Collapse open={isExpanded}>
+        <div className="mt-0.5">
+          {bookSessions.map((session) => {
+            const isActiveSession = isActiveBook && activeSessionId === session.sessionId;
+            const label = getSessionLabel(session);
+            return (
+              <div
+                key={session.sessionId}
+                className={`group/session flex items-center rounded-md ${isActiveSession ? "bg-secondary/50" : "hover:bg-secondary/30"}`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onOpenSession(book.id, session.sessionId)}
+                  className="flex min-w-0 flex-1 items-center gap-2 pl-9 pr-2 py-1.5 text-left text-[14px] leading-5 transition-colors"
+                >
+                  <span className={`truncate flex-1 ${isActiveSession ? "text-foreground" : "text-muted-foreground group-hover/session:text-foreground"}`}>
+                    {label}
+                  </span>
+                  {session.isStreaming ? (
+                    <Loader2 size={12} className="shrink-0 animate-spin text-primary" />
+                  ) : (
+                    <span className="shrink-0 text-[11px] text-muted-foreground/40">
+                      {formatRelativeTime(session.sessionId)}
+                    </span>
+                  )}
+                </button>
+
+                <DropdownMenu>
+                  <DropdownMenuTrigger className="flex h-6 w-6 shrink-0 items-center justify-center rounded opacity-0 group-hover/session:opacity-100 text-muted-foreground hover:text-foreground transition-opacity">
+                    <MoreHorizontal size={14} />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent side="right" align="start" className="w-36">
+                    <DropdownMenuItem
+                      onClick={() => {
+                        onRename(session.sessionId, label, session.title);
+                      }}
+                    >
+                      <Pencil size={14} />
+                      <span>{tr("改名", "Rename")}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      variant="destructive"
+                      onClick={() => onDelete(session.sessionId, label)}
+                    >
+                      <Trash2 size={14} />
+                      <span>{tr("删除", "Delete")}</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => onCreate(book.id)}
+            className="w-full flex items-center gap-2 pl-9 pr-2 py-1.5 text-[13px] text-muted-foreground/50 hover:text-foreground transition-colors"
+          >
+            <Plus size={12} />
+            <span>{tr("新建会话", "New session")}</span>
+          </button>
+        </div>
+      </Collapse>
+    </div>
+  );
+});
+
 export function Sidebar({ nav, activePage, sse, t }: {
   nav: Nav;
   activePage: string;
@@ -98,7 +244,8 @@ export function Sidebar({ nav, activePage, sse, t }: {
   const { data, refetch: refetchBooks, mutate: mutateBooks } = useApi<{ books: ReadonlyArray<BookSummary> }>("/books");
   const { data: filmsData, refetch: refetchFilms } = useApi<{ films: ReadonlyArray<{ projectId: string; title: string }> }>("/interactive-films");
   const { data: daemon, refetch: refetchDaemon } = useApi<{ running: boolean }>("/daemon");
-  const sessions = useChatStore((s) => s.sessions);
+  const selectSidebarSessions = useMemo(createSidebarSessionSelector, []);
+  const sessions = useChatStore(selectSidebarSessions);
   const sessionIdsByBook = useChatStore((s) => s.sessionIdsByBook);
   const activeSessionId = useChatStore((s) => s.activeSessionId);
   const bookDataVersion = useChatStore((s) => s.bookDataVersion);
@@ -127,7 +274,7 @@ export function Sidebar({ nav, activePage, sse, t }: {
         .filter((session): session is NonNullable<(typeof sessions)[string]> => {
           if (!session) return false;
           return Boolean(session.title)
-            || session.messages.length > 0
+            || session.hasMessages
             || session.isDraft
             || session.sessionId === activeSessionId;
         }),
@@ -165,7 +312,10 @@ export function Sidebar({ nav, activePage, sse, t }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookDataVersion, loadSessionList, projectChatExpanded]);
 
+  const previousBookVersion=useRef(bookDataVersion);
   useEffect(() => {
+    if(previousBookVersion.current===bookDataVersion) return;
+    previousBookVersion.current=bookDataVersion;
     void refetchFilms();
   }, [bookDataVersion, refetchFilms]);
 
@@ -176,69 +326,61 @@ export function Sidebar({ nav, activePage, sse, t }: {
     }
   }, [activePage, loadSessionList]);
 
-  const toggleBook = (bookId: string) => {
-    setExpandedBooks((prev) => {
+  const toggleBook = useCallback((bookId: string) => {
+    const opening = !expandedBooks.has(bookId);
+    setExpandedBooks(prev => {
       const next = new Set(prev);
-      if (next.has(bookId)) {
-        next.delete(bookId);
-        return next;
-      }
-      next.add(bookId);
-      // 首次展开才拉：已有 sessionIdsByBook 数据就直接用缓存
-      if (sessionIdsByBook[bookId] === undefined) {
-        void loadSessionList(bookId);
-      }
+      if (next.has(bookId)) next.delete(bookId); else next.add(bookId);
       return next;
     });
-  };
+    if (opening && useChatStore.getState().sessionIdsByBook[bookId] === undefined) {
+      void loadSessionList(bookId);
+    }
+  }, [expandedBooks, loadSessionList]);
 
-  const openBook = (bookId: string) => {
+  const openBook = useCallback((bookId: string) => {
     setInput("");
-    setExpandedBooks((prev) => {
-      const next = new Set(prev);
-      next.add(bookId);
-      return next;
-    });
-    if (sessionIdsByBook[bookId] === undefined) {
+    setExpandedBooks(prev => prev.has(bookId) ? prev : new Set(prev).add(bookId));
+    if (useChatStore.getState().sessionIdsByBook[bookId] === undefined) {
       void loadSessionList(bookId);
     }
     nav.toBook(bookId);
-  };
+  }, [setInput, loadSessionList, nav]);
 
   const sessionsByBook = useMemo(
-    () =>
-      Object.fromEntries(
-        books.map((book) => [
-          book.id,
-          (sessionIdsByBook[book.id] ?? [])
-            .map((sessionId) => sessions[sessionId])
-            .filter(Boolean),
-        ]),
-      ) as Record<string, Array<(typeof sessions)[string]>>,
-    [books, sessionIdsByBook, sessions],
+    () => Object.fromEntries([...expandedBooks].map(bookId => [
+      bookId, (sessionIdsByBook[bookId] ?? []).map(id => sessions[id]).filter(Boolean),
+    ])) as Record<string, SidebarSession[]>,
+    [expandedBooks, sessionIdsByBook, sessions],
   );
 
-  const openSession = (bookId: string, sessionId: string) => {
+  const openSession = useCallback((bookId: string, sessionId: string) => {
     setInput("");
     activateSession(sessionId);
-    nav.toBook(bookId);
+    if (activePage !== `book:${bookId}`) nav.toBook(bookId);
     void loadSessionDetail(sessionId);
-  };
+  }, [setInput, activateSession, activePage, nav, loadSessionDetail]);
 
-  const handleCreateSession = (bookId: string) => {
-    // 前端创建草稿会话：对话区立即变空，但 session 文件不落盘；
-    // 发第一条消息时 sendMessage 会调 POST /sessions 真正创建。
-    setExpandedBooks((prev) => new Set(prev).add(bookId));
+  const handleCreateSession = useCallback((bookId: string) => {
+    setExpandedBooks(prev => prev.has(bookId) ? prev : new Set(prev).add(bookId));
     setInput("");
     createDraftSession(bookId, "book");
     nav.toBook(bookId);
-  };
+  }, [setInput, createDraftSession, nav]);
+
+  const beginRename = useCallback((sessionId: string, label: string, title: string | null) => {
+    setRenameTarget({sessionId, currentTitle: label});
+    setRenameValue(title ?? "");
+  }, []);
+  const beginDelete = useCallback((sessionId: string, label: string) => {
+    setDeleteTarget({sessionId, title: label});
+  }, []);
 
   const openProjectChatSession = (sessionId: string) => {
     setInput("");
     activateSession(sessionId);
     setProjectChatSessionId(sessionId);
-    nav.toChat();
+    if (activePage !== "chat") nav.toChat();
     void loadSessionDetail(sessionId);
   };
 
@@ -285,6 +427,34 @@ export function Sidebar({ nav, activePage, sse, t }: {
     setDeleteTarget(null);
   };
 
+  const activeBookPage = activePage.startsWith("book:") ? activePage : null;
+  const activeBookSessionId = activeBookPage ? activeSessionId : null;
+  const bookshelf = useMemo(() => (
+        <div>
+          <SectionHeader label={t("nav.myBooks")} expanded={myBooksExpanded} onToggle={() => setMyBooksExpanded((v) => !v)} />
+          <Collapse open={myBooksExpanded}>
+          <div className="space-y-0.5 pt-1">
+            {books.map(book => {
+              const isActiveBook = activeBookPage === `book:${book.id}`;
+              const isExpanded = expandedBooks.has(book.id);
+              return <SidebarBookRow key={book.id} book={book} isActiveBook={isActiveBook}
+                isExpanded={isExpanded} activeSessionId={isActiveBook ? activeBookSessionId : null}
+                bookSessions={isExpanded ? sessionsByBook[book.id] ?? EMPTY_BOOK_SESSIONS : EMPTY_BOOK_SESSIONS}
+                language={getAppLanguage()} onToggle={toggleBook} onOpen={openBook}
+                onOpenSession={openSession} onCreate={handleCreateSession}
+                onRename={beginRename} onDelete={beginDelete}/>;
+            })}
+
+            {books.length === 0 && (
+              <div className="px-3 py-6 text-xs text-muted-foreground/50 italic text-center">
+                {t("dash.noBooks")}
+              </div>
+            )}
+          </div>
+          </Collapse>
+        </div>
+  ), [books, activeBookPage, activeBookSessionId, myBooksExpanded, expandedBooks, sessionsByBook, t, toggleBook, openBook, openSession, handleCreateSession, beginRename, beginDelete]);
+
   return (
     <aside className="w-[260px] shrink-0 border-r border-border bg-background/80 backdrop-blur-md flex flex-col h-full overflow-hidden select-none">
       {/* Logo Area */}
@@ -326,119 +496,7 @@ export function Sidebar({ nav, activePage, sse, t }: {
           </div>
         </div>
 
-        {/* My Bookshelf Section */}
-        <div>
-          <SectionHeader label={t("nav.myBooks")} expanded={myBooksExpanded} onToggle={() => setMyBooksExpanded((v) => !v)} />
-          <Collapse open={myBooksExpanded}>
-          <div className="space-y-0.5 pt-1">
-            {books.map((book) => {
-              const bookSessions = sessionsByBook[book.id] ?? [];
-              const isActiveBook = activePage === `book:${book.id}`;
-              const isExpanded = expandedBooks.has(book.id);
-              return (
-                <div key={book.id}>
-                  {/* 书名行：箭头展开；标题进入该书，避免聊天区停留在上一本文稿。 */}
-                  <div className="group/book flex items-center">
-                    <button
-                      type="button"
-                      aria-label={isExpanded ? tr(`折叠 ${book.title}`, `Collapse ${book.title}`) : tr(`展开 ${book.title}`, `Expand ${book.title}`)}
-                      onClick={() => toggleBook(book.id)}
-                      className="flex h-8 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 hover:bg-secondary/30 hover:text-foreground transition-colors"
-                    >
-                      <ChevronRight
-                        size={12}
-                        className={`transition-transform ${isExpanded ? "rotate-90" : ""}`}
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openBook(book.id)}
-                      className={`flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-2 rounded-md text-[15px] leading-6 transition-colors ${
-                        isActiveBook ? "text-foreground font-medium" : "text-muted-foreground hover:text-foreground hover:bg-secondary/30"
-                      }`}
-                    >
-                      <FolderOpen size={14} className="shrink-0 text-muted-foreground/60" />
-                      <span className="truncate flex-1 text-left">{book.title}</span>
-                    </button>
-                  </div>
-
-                  {/* 展开后才显示 session 列表 + 新建按钮 */}
-                  <Collapse open={isExpanded}>
-                    <div className="mt-0.5">
-                      {bookSessions.map((session) => {
-                        const isActiveSession = isActiveBook && activeSessionId === session.sessionId;
-                        const label = getSessionLabel(session);
-                        return (
-                          <div
-                            key={session.sessionId}
-                            className={`group/session flex items-center rounded-md ${isActiveSession ? "bg-secondary/50" : "hover:bg-secondary/30"}`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => openSession(book.id, session.sessionId)}
-                              className="flex min-w-0 flex-1 items-center gap-2 pl-9 pr-2 py-1.5 text-left text-[14px] leading-5 transition-colors"
-                            >
-                              <span className={`truncate flex-1 ${isActiveSession ? "text-foreground" : "text-muted-foreground group-hover/session:text-foreground"}`}>
-                                {label}
-                              </span>
-                              {session.isStreaming ? (
-                                <Loader2 size={12} className="shrink-0 animate-spin text-primary" />
-                              ) : (
-                                <span className="shrink-0 text-[11px] text-muted-foreground/40">
-                                  {formatRelativeTime(session.sessionId)}
-                                </span>
-                              )}
-                            </button>
-
-                            <DropdownMenu>
-                              <DropdownMenuTrigger className="flex h-6 w-6 shrink-0 items-center justify-center rounded opacity-0 group-hover/session:opacity-100 text-muted-foreground hover:text-foreground transition-opacity">
-                                <MoreHorizontal size={14} />
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent side="right" align="start" className="w-36">
-                                <DropdownMenuItem
-                                  onClick={() => {
-                                    setRenameTarget({ sessionId: session.sessionId, currentTitle: label });
-                                    setRenameValue(session.title ?? "");
-                                  }}
-                                >
-                                  <Pencil size={14} />
-                                  <span>{tr("改名", "Rename")}</span>
-                                </DropdownMenuItem>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem
-                                  variant="destructive"
-                                  onClick={() => setDeleteTarget({ sessionId: session.sessionId, title: label })}
-                                >
-                                  <Trash2 size={14} />
-                                  <span>{tr("删除", "Delete")}</span>
-                                </DropdownMenuItem>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          </div>
-                        );
-                      })}
-                      <button
-                        type="button"
-                        onClick={() => void handleCreateSession(book.id)}
-                        className="w-full flex items-center gap-2 pl-9 pr-2 py-1.5 text-[13px] text-muted-foreground/50 hover:text-foreground transition-colors"
-                      >
-                        <Plus size={12} />
-                        <span>{tr("新建会话", "New session")}</span>
-                      </button>
-                    </div>
-                  </Collapse>
-                </div>
-              );
-            })}
-
-            {books.length === 0 && (
-              <div className="px-3 py-6 text-xs text-muted-foreground/50 italic text-center">
-                {t("dash.noBooks")}
-              </div>
-            )}
-          </div>
-          </Collapse>
-        </div>
+        {bookshelf}
 
         {/* 互动影游 Section */}
         <div data-testid="film-projects-section">
@@ -496,6 +554,8 @@ export function Sidebar({ nav, activePage, sse, t }: {
                       >
                         <button
                           type="button"
+                          onPointerEnter={nav.prepareChat}
+                          onFocus={nav.prepareChat}
                           onClick={() => openProjectChatSession(session.sessionId)}
                           className="flex min-w-0 flex-1 items-center gap-2 pl-2 pr-2 py-1.5 text-left text-[14px] leading-5 transition-colors"
                         >
@@ -647,58 +707,11 @@ export function Sidebar({ nav, activePage, sse, t }: {
         </div>
       )}
 
-      <Dialog
-        open={renameTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) {
-            setRenameTarget(null);
-            setRenameValue("");
-          }
-        }}
-      >
-        <DialogContent
-          showCloseButton={false}
-          className="sm:max-w-[360px] p-4 gap-3"
-        >
-          <DialogHeader className="space-y-0 gap-0">
-            <DialogTitle className="font-sans text-sm font-medium">{tr("重命名会话", "Rename Session")}</DialogTitle>
-          </DialogHeader>
-          <input
-            id="session-rename-input"
-            autoFocus
-            value={renameValue}
-            onChange={(event) => setRenameValue(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void handleRenameConfirm();
-              }
-            }}
-            placeholder={tr("输入新标题", "Enter a new title")}
-            className="w-full rounded-md border border-border/60 bg-background px-3 py-1.5 text-sm outline-none focus:border-border"
-          />
-          <DialogFooter className="gap-1 sm:gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                setRenameTarget(null);
-                setRenameValue("");
-              }}
-              className="px-3 py-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
-            >
-              {tr("取消", "Cancel")}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleRenameConfirm()}
-              disabled={!renameValue.trim()}
-              className="px-3 py-1 text-xs font-medium rounded-md bg-foreground text-background hover:opacity-90 transition-opacity disabled:opacity-30"
-            >
-              {tr("保存", "Save")}
-            </button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {renameTarget && <Suspense fallback={null}>
+        <SessionRenameDialog value={renameValue} onChange={setRenameValue}
+          onCancel={() => {setRenameTarget(null);setRenameValue("");}}
+          onConfirm={() => void handleRenameConfirm()} />
+      </Suspense>}
 
       <ConfirmDialog
         open={deleteTarget !== null}
@@ -717,11 +730,11 @@ export function Sidebar({ nav, activePage, sse, t }: {
   );
 }
 
-function getSessionLabel(session: { sessionId: string; title: string | null; messages: ReadonlyArray<{ role: string; content: string }> }): string {
+function getSessionLabel(session: SidebarSession): string {
   if (session.title) return session.title;
   // 后端会在第一条用户消息发送时立即把消息内容持久化为占位标题。
   // 这里处理的是"已有消息但标题还没同步回来"的短暂中间态（乐观显示）。
-  const firstUserMsg = session.messages.find((m) => m.role === "user")?.content?.trim();
+  const firstUserMsg = session.firstUserText;
   if (firstUserMsg) {
     const oneLine = firstUserMsg.replace(/\s+/g, " ");
     return oneLine;

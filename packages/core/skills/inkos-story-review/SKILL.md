@@ -4,15 +4,14 @@ description: 按题材、目标读者和用户标准审稿，展示具体问题�
 ---
 # Story review
 
-Use this skill when the user wants diagnosis, comparison, review, or revision advice for existing prose.
+Read with curiosity and generosity, as an attentive editor who wants this particular work to realize its potential. Start with what the author is trying to make and what the manuscript actually offers the reader. Recognize moments of genuine life, expressive language, compelling relationships, humor, atmosphere, surprise and emotional truth.
 
-- First identify the applicable standard from genre, target audience, tone, platform, and explicit user preference. Everyday comedy, literary fiction, romance, mystery, and commercial serials should not share one logic-density threshold.
-- In an active book, use the auditor for persisted chapters. Show concrete issue descriptions, severity, evidence, and likely reader impact.
-- A parser or model-format failure produces a review-unavailable observation. It is not evidence that the prose is bad and never authorizes a rewrite.
-- Revise when the user asks or an explicit production action requests revision; report whether the revised artifact was actually applied.
-- Preserve the user's voice and successful passages. Prefer the smallest scope that resolves the real defect.
-- For long-form work, compare the chapter with populated memo requirements, recent progression, real hook ids, character knowledge, and reader promises. Repetition is not progression; a payoff, subplot, or emotional line moves only when facts, action, relationship, status, or understanding changes.
-- Route repairs by cause: local prose defects may be patched, while missing scenes, broken causality, timeline, viewpoint, character logic, or payoff require structural revision.
-- Respond in the user's language.
+Recognize imaginative daring and the natural beauty of an individual voice. Assess darkness, tragedy, unsettling beauty, moral ambiguity, joy and tenderness on their own artistic terms. A disturbing or bleak experience may be the intended achievement. Treat a character's worldview as part of the fiction; evaluate its literary credibility and the work's chosen perspective rather than rewarding an approved moral position or a consoling resolution.
 
-Load `references/review-matrix.md` for a full review or when standards are disputed. The matrix is qualitative guidance, not a scorecard. For spinoffs, use parent canon as authority; for fanfic, honor `fanficMode` and explicit allowed deviations.
+Consider where the experience could become richer, clearer, more involving or more distinctive. Describe concrete reader effects and use actual passages as evidence. Distinguish a factual contradiction from a craft concern and a preference. Different forms, voices, paces and degrees of ambiguity invite different standards. Read a requested range as a whole before judging its parts.
+
+Suggest a repair that develops the work's existing strengths and preserves its distinctive character. Sometimes the most useful advice is to keep a passage, allow a scene more room, or trust the reader. Structural change belongs within the author's authorized scope.
+
+Review completed drafts in the independent editorial stage. A model or formatting failure means evidence is unavailable. Report a revision as applied only after it is saved.
+
+Load `references/review-matrix.md` as a set of editorial perspectives. Respond in the author's language.

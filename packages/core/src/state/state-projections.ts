@@ -1,3 +1,4 @@
+import {epistemicAt} from "./epistemic-ledger.js";
 import type {
   ChapterSummariesState,
   CurrentStateState,
@@ -35,7 +36,7 @@ export function renderHooksProjection(
           hook.status,
           hook.lastAdvancedChapter,
           hook.expectedPayoff,
-          hook.notes,
+          [hook.notes,hook.dependsOn?.length ? (language==="en"?"Prerequisites: ":"前置伏笔：")+hook.dependsOn.join(", ") : "",hook.paysOffInArc ? (language==="en"?"Planned arc: ":"计划回收篇章：")+hook.paysOffInArc : ""].filter(Boolean).join(" | "),
         ].map(escapeTableCell).join(" | ")
       } |`);
 
@@ -90,17 +91,18 @@ export function renderCurrentStateProjection(
         "| 主体 | 关系 / 属性 | 当前事实 | 生效章节 | 来源章节 |",
         "| --- | --- | --- | --- | --- |",
       ];
+  const identityNames=new Map((state.entities??[]).map(entity=>[entity.id,entity.name]));
   const facts = state.facts
-    .filter((fact) => fact.validUntilChapter === null || fact.validUntilChapter >= state.chapter)
+    .filter((fact) => fact.validFromChapter<=state.chapter && (fact.validUntilChapter === null || fact.validUntilChapter >= state.chapter))
     .sort((left, right) => (
       left.subject.localeCompare(right.subject)
       || left.predicate.localeCompare(right.predicate)
       || left.object.localeCompare(right.object)
     ))
     .map((fact) => `| ${[
-      fact.subject,
+      fact.subjectId ? fact.subject+" ["+fact.subjectId+"]" : fact.subject,
       fact.predicate,
-      fact.object,
+      fact.objectEntityId ? fact.object+" ["+fact.objectEntityId+"]" : fact.object,
       fact.validFromChapter,
       fact.sourceChapter,
     ].map(escapeTableCell).join(" | ")} |`);
@@ -113,6 +115,15 @@ export function renderCurrentStateProjection(
     ...headers,
     ...facts,
     "",
+    ...(state.epistemic?.length?[
+      language==="en"?"## Documented knowledge and beliefs (not world facts)":"## 已记录认知（不等于客观事实）","",
+      ...epistemicAt(state.epistemic,state.chapter).map(record=>{
+        const holder=record.holder.kind==="reader"?(language==="en"?"Reader":"读者"):identityNames.get(record.holder.entityId)??record.holder.entityId;
+        const stance=language==="en"?record.stance:({knows:"已知",believes:"相信",suspects:"怀疑",disbelieves:"不相信",unaware:"明确尚不知情"})[record.stance];
+        return "- "+holder+" / "+stance+" / "+record.proposition+" ("+(language==="en"?"chapter ":"第")+record.sourceChapter+(language==="en"?"":"章")+")"+(record.acquisition?" ["+record.acquisition.mode+" / "+record.acquisition.eventId+(record.acquisition.fromEntityId?" / "+(identityNames.get(record.acquisition.fromEntityId)??record.acquisition.fromEntityId):"")+"]":"");
+      }),"",
+    ]:[]),
+    ...(state.entities?.length ? [language==="en"?"## Registered identities":"## 已登记身份", "", ...state.entities.filter(entity=>entity.sourceChapter<=state.chapter).map(entity=>JSON.stringify({...entity,aliases:entity.aliases.filter(alias=>alias.sourceChapter<=state.chapter)})), ""] : []),
   ].join("\n");
 }
 

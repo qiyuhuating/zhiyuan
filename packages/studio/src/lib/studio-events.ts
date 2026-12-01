@@ -4,6 +4,7 @@ import type { SessionResponse } from "../store/chat/types";
 export interface StudioEventStream {
   addEventListener(type: string, listener: (event: MessageEvent) => void): void;
   close(): void;
+  onClose?(listener:()=>void):void;
 }
 
 type Subscription = StudioEventStream & { onopen: (() => void) | null; onerror: (() => void) | null; listeners: Map<string, Set<(event: MessageEvent) => void>>; replay(): void };
@@ -25,6 +26,7 @@ export function subscribeStudioEvents(url = "/api/v1/events"): Subscription {
   }
   const current = connection;
   let closed = false;
+  const closeListeners=new Set<()=>void>();
   const subscription: Subscription = {
     onopen: null, onerror: null, listeners: new Map(),
     replay() {
@@ -50,9 +52,12 @@ export function subscribeStudioEvents(url = "/api/v1/events"): Subscription {
         }) as EventListener);
       }
     },
+    onClose(listener){if(closed)listener();else closeListeners.add(listener);},
     close() {
       if (closed) return;
       closed = true; current.subscribers.delete(subscription); subscription.listeners.clear();
+      for(const listener of closeListeners)listener();
+      closeListeners.clear();
       if (current.subscribers.size === 0) { current.source.close(); connections.delete(endpoint); }
     },
   };

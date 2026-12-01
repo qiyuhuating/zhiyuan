@@ -25,6 +25,10 @@ export class TurnArtifactDeliveries {
   observe(result: ActionResult, parameters: unknown = {}) {
     const data = result.data as Record<string, unknown> | undefined;
     if (!data || typeof data !== "object" || typeof data.workId !== "string") return;
+    if(data.kind==="manuscript_review"&&Array.isArray(data.chapters)){
+      for(const chapter of data.chapters)if(chapter&&typeof chapter==="object")this.observe({...result,data:{...chapter,kind:"chapter_review",workId:data.workId}},parameters);
+      return;
+    }
     const historical = parameters && typeof parameters === "object" && "revisionId" in parameters;
     const chapterReview=data.kind==='chapter_review'&&data.reviewedArtifact&&typeof data.reviewedArtifact==='object'
       ? data.reviewedArtifact as {artifactId?:unknown;revisionId?:unknown}:undefined;

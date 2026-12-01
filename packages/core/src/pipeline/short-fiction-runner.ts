@@ -250,8 +250,9 @@ async function loadCompletedShortRun(
   const state = await readShortProductionState(root, baseDir);
   const outline = await tryReadProjectText(root, join(baseDir, "outline", "v001.md"));
   const inputHash = shortInputHash({ draft, outline, intent: state?.intent ?? "" });
-  if (state && (state.stages.review?.inputHash !== inputHash || state.stages.package?.inputHash !== inputHash)) return null;
-  if (state?.stages.review?.status === "completed" && state.stages.review.requestHash !== shortReviewRequestHash({
+  if (state && state.stages.package?.inputHash !== inputHash) return null;
+  if (options.reviewScope!==undefined && state?.stages.review?.inputHash!==inputHash) return null;
+  if (options.reviewScope!==undefined && state?.stages.review?.status === "completed" && state.stages.review.requestHash !== shortReviewRequestHash({
     ...options,
     chapterCount: options.chapterCount ?? state.target?.chapterCount,
     charsPerChapter: options.charsPerChapter ?? state.target?.charsPerChapter,
@@ -369,7 +370,7 @@ async function produceShort(
   let productionState: ShortProductionState = {
     version: 2, target: { title:workTitle,chapterCount, charsPerChapter, minChapterLength:minimum.minChapterLength,maxChapterLength: options.maxChapterLength,openingHookChars:options.openingHookChars, language }, intent: previousState?.intent ?? (options.revisionRequest ? "" : options.direction),
     revisionRequest: stopAfter === "package" ? previousState?.revisionRequest : options.revisionRequest,
-    reviewScope: stopAfter === "package" ? previousState?.reviewScope : options.reviewScope ?? "whole-story",
+    reviewScope: stopAfter === "review" || options.reviewScope!==undefined || options.retryStages?.includes("review") ? options.reviewScope ?? "whole-story" : previousState?.reviewScope,
     stages: previousState?.stages ?? {},
   };
   await writeShortProductionState(root, baseDir, productionState);
@@ -394,6 +395,10 @@ async function produceShort(
   let salesPackage: ShortFictionSalesPackage | undefined;
   async function refreshDelivery(){
     const inputHash=shortInputHash({draft:finalDraft,outline:outlineMarkdown,intent:productionState.intent});
+    if(productionState.stages.review && productionState.stages.review.inputHash!==inputHash){
+      const {review: _stale, ...stages}=productionState.stages;
+      productionState={...productionState,stages};
+    }
     const review=productionState.stages.review;
     const verified=review?.status==='completed'&&review.inputHash===inputHash;
     const lengthIssues:Observation[]=findIncompleteShortFictionChapters(finalDraft,minimum).map(number=>({
@@ -405,8 +410,8 @@ async function produceShort(
     const contractIssues:Observation[]=[...lengthIssues];
     if(finalDraft.storyTitle!==workTitle)contractIssues.push({code:"SHORT_TITLE_MISMATCH",category:"quality",assessment:"issue",targetHash:inputHash,summary:"The manuscript title differs from the confirmed title.",evidence:[projectPath(join(baseDir,"final","short-story.json"))]});
     if(options.openingHookChars&&(openingHookLength<Math.floor(options.openingHookChars*0.75)||openingHookLength>Math.ceil(options.openingHookChars*1.25)))contractIssues.push({code:"SHORT_OPENING_HOOK_CONTRACT",category:"quality",assessment:"issue",targetHash:inputHash,summary:"The independent opening scene does not satisfy the requested length.",evidence:[projectPath(join(baseDir,"final","short-story.json"))]});
-    const observations=[...contractIssues,...(verified?review.observations.filter(o=>o.assessment==='issue'):[])];
-    productionState={...productionState,delivery:{status:observations.length?'needs_revision':verified?'checks_passed':'unverified',inputHash,observations,measurements,target:productionState.target}};
+    const editorialStatus=verified?(review.observations.some(o=>o.assessment==='issue')?'needs_revision':'passed'):review?.status==='failed'?'unavailable':'draft';
+    productionState={...productionState,delivery:{status:contractIssues.length?'needs_revision':'checks_passed',editorialStatus,inputHash,observations:contractIssues,measurements,target:productionState.target}};
     await writeShortProductionState(root,baseDir,productionState);
   }
   try {
@@ -475,12 +480,13 @@ async function produceShort(
     const reviewedArtifact = reviewedWork.artifacts.find(artifact => artifact.revisions.some(revision => revision.path === "source/drafts/v001/draft.json"))!;
     const reviewedHash = `sha256:${createHash("sha256").update(await readFile(safeChildPath(root, join(baseDir, "drafts", "v001", "draft.json")))).digest("hex")}`;
     const reviewedRevision = reviewedArtifact.revisions.find(revision => revision.checksum === reviewedHash)!;
-    if (stopAfter === "draft") {
+    if (!reviewOrPackageOnly) {
       await writeFinalArtifacts(root, baseDir, finalDraft, language);
-      return stageResult("draft", ["final/short-story.json", "final/full.md"]);
+      const drafted=await stageResult("draft", ["final/short-story.json", "final/full.md"]);
+      if(stopAfter==="draft")return drafted;
     }
     const inputHash = shortInputHash({ draft: draftV1, outline: outlineMarkdown, intent: productionState.intent });
-    if (stopAfter !== "package") {
+    if (stopAfter === "review" || (!stopAfter && (options.reviewScope!==undefined || options.retryStages?.includes("review")))) {
     options.onProgress?.("Reviewing completed short fiction...");
     const draftReviewer = new ShortFictionDraftReviewerAgent(options.runtimes.draftReview);
     const requestHash = shortReviewRequestHash({...options, chapterCount, charsPerChapter, language});
@@ -525,7 +531,6 @@ async function produceShort(
     await writeShortProductionState(root, baseDir, productionState);
     }
     if (stopAfter === "review") return stageResult("review", [draftReviewWarning ? "reviews/draft-warning.md" : "reviews/draft-v001.md", "production-state.json"]);
-    if(!reviewOrPackageOnly)await writeFinalArtifacts(root, baseDir, finalDraft, language);
 
     options.onProgress?.("Generating synopsis and cover prompt...");
     await refreshDelivery();
@@ -646,7 +651,8 @@ async function reviseShortFictionWithLock(options: ShortFictionRunOptions & { re
   const saved = savedText ? JSON.parse(savedText) as ShortRevisionCheckpoint : undefined;
   let outlineMarkdown = await readFile(safeChildPath(options.projectRoot, join(base, "outline", "v001.md")), "utf8");
   let sourceHash = shortInputHash({ draft, outlineMarkdown });
-  let review = await tryReadProjectText(options.projectRoot, join(base, "reviews", "draft-v001.md")) ?? "";
+  let review = state?.stages.review?.status==="completed" && state.stages.review.inputHash===shortInputHash({draft,outline:outlineMarkdown,intent:state.intent})
+    ? await tryReadProjectText(options.projectRoot, join(base, "reviews", "draft-v001.md")) ?? "" : "";
   const recovery = (checkpoint: ShortRevisionCheckpoint) => ({
     action: "short-fiction__revise_short_fiction",
     parameters: checkpoint.operationId ? { resumeOperationId: checkpoint.operationId } : undefined,

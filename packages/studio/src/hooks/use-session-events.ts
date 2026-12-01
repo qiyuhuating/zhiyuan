@@ -22,11 +22,18 @@ export function useSessionEvents(
   route: HashRoute,
   setRoute: (route: HashRoute) => void,
 ): void {
-  const activeSessionId = useChatStore(state => state.activeSessionId);
-  const activeSession = useChatStore(state => state.activeSessionId ? state.sessions[state.activeSessionId] : undefined);
+  const pendingTarget = useChatStore(state => {
+    const session = state.activeSessionId ? state.sessions[state.activeSessionId] : undefined;
+    return session?.pendingWorkTarget && !session.isChatStreaming && !session.isStreaming
+      ? session.pendingWorkTarget : undefined;
+  });
   useEffect(() => {
-    const target = activeSession?.pendingWorkTarget;
-    if (!activeSessionId || !target || activeSession.isChatStreaming || activeSession.isStreaming) return;
+    const state = useChatStore.getState();
+    const activeSessionId = state.activeSessionId;
+    const activeSession = activeSessionId ? state.sessions[activeSessionId] : undefined;
+    const target = pendingTarget;
+    if (!activeSessionId || !target || activeSession?.pendingWorkTarget !== target ||
+        activeSession.isChatStreaming || activeSession.isStreaming) return;
     if (!["chat", "book", "book-create", "work-chat", "film-author"].includes(route.page)) return;
     const routeWorkId = route.page === "work-chat" ? route.workId : route.page === "book" ? route.bookId : undefined;
     if (routeWorkId && routeWorkId !== target.fromWorkId && routeWorkId !== target.workId) return;
@@ -34,7 +41,7 @@ export function useSessionEvents(
     if (getBookCreateSessionId() === activeSessionId) clearBookCreateSessionId();
     setRoute(target.profileId === "longform-novel" ? { page: "book", bookId: target.workId }
       : { page: "work-chat", workId: target.workId, profileId: target.profileId });
-  }, [activeSessionId, activeSession, route, setRoute]);
+  }, [pendingTarget, route, setRoute]);
   useNewSSEMessages(sse.messages, (recent) => {
     if (recent.event === "session:target") {
       const target = recent.data as SessionTarget;

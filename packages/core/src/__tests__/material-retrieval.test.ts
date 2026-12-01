@@ -1,9 +1,10 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ingestMaterial } from "../materials/ingest.js";
 import { retrieveMaterials } from "../materials/retrieve.js";
+import { LocalSearchIndex } from "../retrieval/local-search.js";
 import { createRetrieveMaterialTool } from "../agent/agent-tools.js";
 import { estimateTextTokens } from "../llm/provider.js";
 
@@ -95,4 +96,39 @@ describe("material retrieval", () => {
     expect(results.map((result) => result.purpose)).toEqual(["script"]);
     expect(results[0]?.excerpt).toContain("分镜");
   });
+
+  it("refreshes a versioned projection after material content changes", async () => {
+    await writeFile(join(root, "evidence.md"), "失踪导师留下誓令碎片。", "utf8");
+    await ingestMaterial(root, { sourceKind: "file", filePath: "evidence.md", purpose: "research" });
+    const first = await retrieveMaterials(root, { query: "导师" });
+    expect(first).toHaveLength(1);
+    expect(await retrieveMaterials(root, { query: "导师" })).toEqual(first);
+    await writeFile(join(root, first[0]!.markdownPath), "商会负责运输账页。", "utf8");
+    expect(await retrieveMaterials(root, { query: "导师" })).toEqual([]);
+    expect(await retrieveMaterials(root, { query: "商会" })).toHaveLength(1);
+  });
+
+  it("updates only changed material documents and removes stale segments", async () => {
+    await writeFile(join(root, "first.md"), "orchid ledger", "utf8");
+    await writeFile(join(root, "second.md"), "quartz vault", "utf8");
+    const first = await ingestMaterial(root, { sourceKind: "file", filePath: "first.md", purpose: "research" });
+    const second = await ingestMaterial(root, { sourceKind: "file", filePath: "second.md", purpose: "research" });
+    await writeFile(join(root, first.markdownPath), "orchid ledger\n\nobsolete cipher", "utf8");
+    expect(await retrieveMaterials(root, { query: "obsolete cipher" })).toHaveLength(1);
+    const delta = vi.spyOn(LocalSearchIndex.prototype, "applyDocumentDelta");
+    try {
+      await writeFile(join(root, first.markdownPath), "amber ledger", "utf8");
+      expect(await retrieveMaterials(root, { query: "obsolete cipher" })).toEqual([]);
+      expect(delta).toHaveBeenCalledTimes(1);
+      expect(delta.mock.calls[0]?.[3].map(doc => doc.id)).toEqual([`material:${first.id}:0`]);
+      expect(delta.mock.calls[0]?.[4]).toEqual([`material:${first.id}:1`]);
+      expect(await retrieveMaterials(root, { query: "quartz vault" })).toHaveLength(1);
+      await rm(join(root, second.markdownPath.replace(/\.md$/, ".json")));
+      expect(await retrieveMaterials(root, { query: "quartz vault" })).toEqual([]);
+      expect(delta.mock.calls[1]?.[3]).toEqual([]);
+    } finally {
+      delta.mockRestore();
+    }
+  });
+
 });

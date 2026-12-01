@@ -21,7 +21,7 @@ export function renderMemoAsNarrativeBlock(
     sections.push(`## ${isEn ? "Thread Refs" : "关联线索"}\n${threads}`);
   }
 
-  // Emit the 7-section memo body at top level so each heading is a task.
+  // Preserve the model's memo as provisional orientation, not a task checklist.
   if (memo.body.trim().length > 0) {
     sections.push(memo.body);
   }

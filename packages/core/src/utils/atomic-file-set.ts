@@ -65,7 +65,7 @@ async function rollback(root: string, directory: string, journal: Journal): Prom
   }
 }
 
-async function recoverRoot(root: string): Promise<number> {
+async function recoverRoot(root: string, children?: string[]): Promise<number> {
   let entries;
   try { entries = await readdir(root, { withFileTypes: true }); }
   catch (error) {
@@ -89,16 +89,38 @@ async function recoverRoot(root: string): Promise<number> {
     await rm(directory, { recursive: true, force: true });
     recovered++;
   }
+  if (children) {
+    // A rollback can replace directories. Only reuse the listing if no recovery
+    // changed the directory; otherwise enumerate the post-recovery tree.
+    const current = recovered ? await readdir(root, { withFileTypes: true }) : entries;
+    for (const entry of current) {
+      if (entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules") {
+        children.push(join(root, entry.name));
+      }
+    }
+  }
   return recovered;
 }
 
 /** Recover dead-owner file sets before reading a project after a restart. */
 export async function recoverAtomicFileSets(root: string, recursive = false): Promise<number> {
-  let count = await serialize(root, () => recoverRoot(root));
-  if (!recursive || !(await exists(root))) return count;
-  for (const entry of await readdir(root, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "node_modules") continue;
-    count += await recoverAtomicFileSets(join(root, entry.name), true);
+  if (!recursive) return serialize(root, () => recoverRoot(root));
+  let count = 0;
+  let level = [root];
+  while (level.length) {
+    const next: string[] = [];
+    // Parents complete before descendants; each batch drains before an error
+    // escapes. Per-root serialization remains shared with commitAtomicFileSet.
+    for (let offset = 0; offset < level.length; offset += 8) {
+      const results = await Promise.allSettled(level.slice(offset, offset + 8).map(path =>
+        serialize(path, () => recoverRoot(path, next))
+      ));
+      for (const result of results) {
+        if (result.status === "rejected") throw result.reason;
+        count += result.value;
+      }
+    }
+    level = next;
   }
   return count;
 }

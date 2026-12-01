@@ -9,7 +9,7 @@ import { StateManager } from "../state/manager.js";
 import { deleteLatestChapter } from "../state/chapter-delete.js";
 import { assertSafeBookId, deriveBookIdFromTitle } from "../utils/book-id.js";
 import { safeChildPath } from "../utils/path-safety.js";
-import { readArtifactRevision } from "../harness/artifact-reader.js";
+import { readArtifactRevisionPage } from "../harness/artifact-reader.js";
 import { currentExecutionAuthorRequest } from "../harness/execution-evidence.js";
 
 import { toPosixPath } from "../utils/posix-path.js";
@@ -25,6 +25,7 @@ import {FilmRequirementsSchema}from'../interactive-film/delivery-requirements.js
 
 import { retrieveMaterials } from "../materials/retrieve.js";
 import { estimateTextTokens } from "../llm/provider.js";
+import { prefixByEstimatedTokens } from "../llm/semantic-input.js";
 import {
   bindBookReference,
   listBookReferences,
@@ -32,7 +33,6 @@ import {
 } from "../references/book-references.js";
 import {loadChapterSource,loadChapterArtifactSource} from "./chapter-import-source.js";
 import { splitChapters } from "../utils/chapter-splitter.js";
-import { measureJsonStructure, measureSourceText, numberSourceLines, splitSourceLines } from "../utils/source-text.js";
 import type { ScriptTargetFormat } from "../agents/script-storyboard.js";
 import type { PlayGraphDB } from "../play/play-db-factory.js";
 import type { PlayOpeningSeedResult, PlayReplayResult, PlayStepResult, PlayVariantRestoreResult } from "../play/play-runner.js";
@@ -964,18 +964,8 @@ export function createRetrieveMaterialTool(projectRoot: string): AgentTool<typeo
           + "path: " + result.markdownPath + ":" + result.charStart + "-" + result.charEnd + "\n";
         const allowance = Math.min(1200, remaining - estimateTextTokens(pointer) - 120);
         if (allowance <= 0) { omitted++; continue; }
-        let excerpt = extracted;
-        const partial = estimateTextTokens(excerpt) > allowance;
-        if (partial) {
-          const chars = Array.from(excerpt);
-          let low = 0, high = chars.length;
-          while (low < high) {
-            const mid = Math.ceil((low + high) / 2);
-            if (estimateTextTokens(chars.slice(0, mid).join("")) <= allowance) low = mid;
-            else high = mid - 1;
-          }
-          excerpt = chars.slice(0, low).join("");
-        }
+        const excerpt = prefixByEstimatedTokens(extracted, allowance);
+        const partial = excerpt.length !== extracted.length;
         const block = pointer + (partial ? "[Partial excerpt; path identifies the complete source span]\n" : "") + excerpt;
         const tokens = estimateTextTokens(block + "\n\n");
         if (tokens > remaining - 100) { omitted++; continue; }
@@ -1731,7 +1721,7 @@ export function createShortFictionRunTool(
     name: "short_fiction_run",
     description:
       (options.activeWorkId ? "Produce or resume short fiction in the current Work. Its ID and title remain authoritative. " : "Create a standalone short fiction project from a direction. ") +
-      "Runs outline -> complete draft -> review observation -> synopsis/selling points/cover prompt -> optional cover image. " +
+      "Runs outline -> complete unreviewed draft -> synopsis/selling points/cover prompt -> optional cover image. Use the separate review_short_fiction action only when editorial work is requested. " +
       "Uses the user's direction and optional reference notes as input.",
     label: "Short Fiction",
     parameters: ShortFictionRunParams,
@@ -1831,7 +1821,7 @@ const ShortRevisionParams = Type.Object({
 export function createShortFictionReviseTool(pipeline:PipelineRunner,projectRoot:string,workId:string,options:SkillAwareProductionOptions={}) {
   return {
     name:"revise_short_fiction",label:"Revise short fiction",
-    description:"Revise an existing complete short-fiction Work from its persisted review and user direction, then review and update its sales package.",
+    description:"Revise an existing complete short-fiction Work using the user's direction and any current review evidence, then update its sales package. The revised prose awaits a separate editorial review.",
     parameters:ShortRevisionParams,
     async execute(_id:string,params:Static<typeof ShortRevisionParams>,signal?:AbortSignal,onUpdate?:AgentToolUpdateCallback) {
       const { reviseShortFictionProduction } = await import("../pipeline/short-fiction-runner.js");
@@ -1841,7 +1831,7 @@ export function createShortFictionReviseTool(pipeline:PipelineRunner,projectRoot
         onProgress:(message)=>onUpdate?.(textResult(message)),
         runtimes:{planner:pipeline.createAgentContext("short-outline"),writer:pipeline.createAgentContext("short-reviser"),draftReview:pipeline.createAgentContext("short-draft-review"),package:pipeline.createAgentContext("short-package")},
       }));
-      return textResult(`Revised short fiction "${workId}" with ${result.observations.length} review observation(s).`,{kind:"short_fiction_revised",workId,...result,skillIds:activatedSkillIds(skills)});
+      return textResult(`Revised short fiction "${workId}" with ${result.observations.length} observation(s); revised manuscript is not automatically reviewed.`,{kind:"short_fiction_revised",workId,...result,skillIds:activatedSkillIds(skills)});
     },
   };
 }
@@ -3123,23 +3113,17 @@ export function createReadTool(
       if (params.artifactId) {
         const workId = params.workId ?? options.workId;
         if (!workId) throw Object.assign(new Error("Select a Work from workspace__list_works."), { code: "WORK_REQUIRED" });
-        const { artifact, revision, bytes } = await readArtifactRevision({ projectRoot, workId, artifactId: params.artifactId, revisionId: params.revisionId });
-        if (!revision.contentType.startsWith("text/") && !["application/json", "application/yaml"].includes(revision.contentType)) {
-          throw Object.assign(new Error("Use the artifact viewer for this binary revision."), { code: "ARTIFACT_NOT_TEXT" });
-        }
-        const source = bytes.toString("utf8");
-        const lines = splitSourceLines(source);
         const startLine = params.startLine ?? 1;
-        if (startLine > Math.max(1, lines.length)) throw Object.assign(new Error("Requested line is past the artifact end."), { code: "ARTIFACT_LINE_OUT_OF_RANGE" });
-        const endLine = Math.min(lines.length, startLine - 1 + (params.lineCount ?? 200));
-        return textResult(numberSourceLines(lines.slice(startLine - 1, endLine).join(""), startLine), {
+        const lineCount = params.lineCount ?? 200;
+        const { artifact, revision, text, endLine, totalLines, measurements, structure } = await readArtifactRevisionPage({ projectRoot, workId, artifactId: params.artifactId, revisionId: params.revisionId, startLine, lineCount });
+        return textResult(text, {
           kind: "artifact_read", workId, artifactId: artifact.id, revisionId: revision.id,
           path: revision.path,
-          status: revision.status, checksum: revision.checksum, startLine, endLine, totalLines: lines.length,
-          lineFormat: "number-tab-source", measurements: measureSourceText(source),
-          contentScope: startLine === 1 && endLine === lines.length ? "full_artifact" : "page_excerpt",
-          ...(revision.contentType === "application/json" ? { structure: measureJsonStructure(source) } : {}),
-          nextRead: endLine < lines.length ? { artifactId: artifact.id, workId, revisionId: revision.id, startLine: endLine + 1, lineCount: params.lineCount ?? 200 } : null,
+          status: revision.status, checksum: revision.checksum, startLine, endLine, totalLines,
+          lineFormat: "number-tab-source", measurements,
+          contentScope: startLine === 1 && endLine === totalLines ? "full_artifact" : "page_excerpt",
+          ...(revision.contentType === "application/json" ? { structure } : {}),
+          nextRead: endLine < totalLines ? { artifactId: artifact.id, workId, revisionId: revision.id, startLine: endLine + 1, lineCount } : null,
         });
       }
       const filePath = resolveReadPath(readRoot, params.path!, options);

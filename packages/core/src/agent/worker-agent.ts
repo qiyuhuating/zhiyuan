@@ -331,6 +331,7 @@ export async function runWorkerAgentTool<TParameters extends TSchema>(
   }
 
   let submitted: Static<TParameters> | undefined;
+  let hasSubmitted = false;
   let modelTurns = 0;
   let resultAttemptsExhausted = false;
   let lastValidationError: (Error & {code?:string}) | undefined;
@@ -352,9 +353,17 @@ export async function runWorkerAgentTool<TParameters extends TSchema>(
       return params as Static<TParameters>;
     },
     execute: async (_toolCallId, params): Promise<AgentToolResult<Static<TParameters>>> => {
+      options.signal?.throwIfAborted();
+      if (hasSubmitted) {
+        recordExecutionEvidence("worker-result-duplicate", {resultTool:resultTool.name});
+        throw Object.assign(new Error("A validated worker result has already been accepted."), {code:"WORKER_RESULT_ALREADY_SUBMITTED"});
+      }
       const parsed = Value.Parse(resultTool.parameters, params) as Static<TParameters>;
       try {
-        submitted = validate ? await validate(parsed) : parsed;
+        const candidate = validate ? await validate(parsed) : parsed;
+        options.signal?.throwIfAborted();
+        submitted = candidate;
+        hasSubmitted = true;
       } catch(error) {
         lastValidationError=error instanceof Error?error:new Error(String(error));
         recordExecutionEvidence('worker-result-invalid',{
@@ -366,7 +375,7 @@ export async function runWorkerAgentTool<TParameters extends TSchema>(
       }
       return {
         content: [{ type: "text", text: "Structured result received by the host." }],
-        details: submitted,
+        details: submitted as Static<TParameters>,
       };
     },
   };
@@ -375,7 +384,7 @@ export async function runWorkerAgentTool<TParameters extends TSchema>(
     beforeToolCall: preserveToolArgumentTypes,
     toolExecution: "sequential",
     streamFn: (streamModel, context, streamOptions) => {
-      if (submitted) return localStopStream(streamModel);
+      if (hasSubmitted) return localStopStream(streamModel);
       if (modelTurns >= maxResultTurns) {
         resultAttemptsExhausted = true;
         return localStopStream(streamModel);
@@ -425,22 +434,22 @@ export async function runWorkerAgentTool<TParameters extends TSchema>(
       lastToolError:[...agent.state.messages].reverse().find(message=>message.role==='toolResult'&&message.isError),
     });
     const initialResult = agent.state.messages.at(-1);
-    if (!submitted && initialResult?.role === "assistant" && initialResult.stopReason === "length") {
+    if (!hasSubmitted && initialResult?.role === "assistant" && initialResult.stopReason === "length") {
       throw Object.assign(new Error("Worker output reached the configured model output limit"), {
         code: "MODEL_OUTPUT_LIMIT", resultTool: resultTool.name, stopReason: initialResult.stopReason,
       });
     }
-    if (!submitted && initialResult?.role === "assistant" && initialResult.stopReason === "error") {
+    if (!hasSubmitted && initialResult?.role === "assistant" && initialResult.stopReason === "error") {
       throw Object.assign(new Error(initialResult.errorMessage ?? "Worker model request failed"), {
         code: (initialResult as AssistantMessage & { errorCode?: string }).errorCode ?? "WORKER_MODEL_ERROR",
         resultTool: resultTool.name, stopReason: initialResult.stopReason, attempts: modelTurns,
       });
     }
-    if (!submitted) {
+    if (!hasSubmitted) {
       await agent.prompt(`You did not call ${resultTool.name}. Call it now with the complete result.`);
       options.signal?.throwIfAborted();
     }
-    if (!submitted) {
+    if (!hasSubmitted) {
       const last = [...agent.state.messages].reverse().find(
         (message): message is AssistantMessage => message.role === "assistant",
       );
@@ -458,15 +467,17 @@ export async function runWorkerAgentTool<TParameters extends TSchema>(
       (message): message is AssistantMessage => message.role === "assistant" && message.usage.totalTokens > 0,
     );
     if (usageMessages.length) {
-      options.onUsage?.(usageMessages.reduce((total, { usage }) => ({
+      const usage = usageMessages.reduce((total, { usage }) => ({
         // Pi providers can separate cache reads/writes from uncached input.
         // Total less output counts all prompt tokens exactly once.
         promptTokens: total.promptTokens + Math.max(0, usage.totalTokens - usage.output),
         completionTokens: total.completionTokens + usage.output,
         totalTokens: total.totalTokens + usage.totalTokens,
-      }), { promptTokens: 0, completionTokens: 0, totalTokens: 0 }));
+      }), { promptTokens: 0, completionTokens: 0, totalTokens: 0 });
+      options.onUsage?.(usage);
+      recordExecutionEvidence("worker-model-usage", {resultTool:resultTool.name,model:modelId,modelTurns,...usage});
     }
-    return submitted;
+    return submitted as Static<TParameters>;
   } finally {
     unsubscribeProgress();
     monitor.stop();

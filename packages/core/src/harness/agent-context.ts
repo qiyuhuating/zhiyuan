@@ -5,6 +5,8 @@ import { estimatePiContextTokens } from "../llm/provider.js";
 import type { ContextCompressionCallback } from "../models/context-compression.js";
 import {
   compileContext,
+  contextByteBudget,
+  ContextByteOverflowError,
   ContextSourceRegistry,
   ProtectedContextOverflowError,
   type ContextFragment,
@@ -45,6 +47,7 @@ export function createHarnessContextTransform(input: {
   readonly work: WorkManifest | null;
   readonly profile: WorkProfile;
   readonly budgetTokens: number;
+  readonly budgetBytes?: number;
   readonly semanticCompiler?: SemanticContextCompiler;
   readonly conversationCompactor?: ConversationCompactor;
   readonly onContextCompression?: ContextCompressionCallback;
@@ -92,6 +95,7 @@ export function createHarnessContextTransform(input: {
     },
   });
 
+  const budgetBytes = contextByteBudget(input.budgetTokens, input.budgetBytes);
   const metrics = new MessageMetrics(input.immutableCompletedMessages === true);
   const archiveProjections = new WeakMap<AgentMessage,AgentMessage>();
   const projectArchive = (message:AgentMessage):AgentMessage => {
@@ -102,7 +106,12 @@ export function createHarnessContextTransform(input: {
     archiveProjections.set(message,projected);
     return projected;
   };
-  const estimateAgentMessages = (messages: readonly AgentMessage[]) => metrics.estimate(messages);
+  const estimateAgentMessages = (messages: readonly AgentMessage[]) => metrics.budgetCost(messages, input.budgetTokens, budgetBytes);
+  const overflow = (messages: readonly AgentMessage[]) => {
+    const bytes = metrics.bytes(messages);
+    if (bytes > budgetBytes) return new ContextByteOverflowError(bytes, budgetBytes);
+    return new ProtectedContextOverflowError(metrics.estimate(messages), input.budgetTokens);
+  };
   let stableCached: ConversationCheckpoint | undefined;
   // Active notes are scoped to one request, not the durable history chain.
   let activeCached: (ConversationCheckpoint & { userDigest: string }) | undefined;
@@ -148,7 +157,7 @@ export function createHarnessContextTransform(input: {
     const referenceTail = input.compactActiveArchives ? originalTail.map(projectArchive) : originalTail;
     const currentUser = lastUserIndex >= 0 ? referenceTail[0] : undefined;
     const activeRecords = currentUser ? referenceTail.slice(1) : [];
-    const userDigest = currentUser ? createHash("sha256").update(renderAgentMessage(currentUser)).update(String(currentUser.timestamp)).digest("hex") : "";
+    const userDigest = currentUser ? metrics.userDigest(currentUser) : "";
     if (activeCached && (activeCached.userDigest !== userDigest || activeCached.count > activeRecords.length
       || metrics.digest(activeRecords,activeCached.count) !== activeCached.digest)) activeCached = undefined;
     const activeCount = activeCached?.count ?? 0;
@@ -183,7 +192,8 @@ export function createHarnessContextTransform(input: {
     }
     const tailTokens = estimateAgentMessages(protectedTail);
     const workBudget = input.budgetTokens - tailTokens;
-    if (workBudget <= 0) throw new ProtectedContextOverflowError(tailTokens, input.budgetTokens);
+    const workBytes = budgetBytes - metrics.bytes(protectedTail);
+    if (workBudget <= 0 || workBytes <= 0) throw overflow(protectedTail);
 
     const currentWork = input.work ? await loadWorkManifest(input.projectRoot, input.work.id) : null;
     const compiled = await compileContext({
@@ -198,6 +208,7 @@ export function createHarnessContextTransform(input: {
         signal,
       },
       budgetTokens: workBudget,
+      budgetBytes: workBytes,
       compiler: input.semanticCompiler,
     });
     const contextMessage: UserMessage | null = compiled.markdown
@@ -244,7 +255,7 @@ export function createHarnessContextTransform(input: {
     const withReferences=assemble(stableFrames,activeNotes,compactTail);
     if(estimateAgentMessages(withReferences)<=input.budgetTokens)return withReferences;
 
-    if(!input.conversationCompactor)throw new ProtectedContextOverflowError(estimateAgentMessages(withReferences),input.budgetTokens);
+    if(!input.conversationCompactor)throw overflow(withReferences);
     const fixed=estimateAgentMessages([...prefix,...progressFrames,...protectedTail]);
     const available=input.budgetTokens-fixed-4;
     const activePrefix=activeRecords.slice(0,boundary-1);
@@ -299,7 +310,9 @@ export function createHarnessContextTransform(input: {
       retainedActiveDelta=[];
     }
     const finalMessages=assemble(historyFrames,taskFrames,protectedTail,retainedActiveDelta);
-    const finalTokens=estimateAgentMessages(finalMessages);
+    const finalBytes=metrics.bytes(finalMessages);
+    if(finalBytes>budgetBytes) throw new ContextByteOverflowError(finalBytes,budgetBytes);
+    const finalTokens=metrics.estimate(finalMessages);
     if(finalTokens>input.budgetTokens)
       throw new Error("Compacted conversation still exceeds budget: "+finalTokens+"/"+input.budgetTokens+" tokens");
     if(nextStable!==stable&&nextStable){
@@ -356,7 +369,7 @@ export function createHarnessContextTransform(input: {
       const userIndex=findLastUserIndex(messages);
       if(userIndex<0)return;
       const user=messages[userIndex]!;
-      const userDigest=createHash("sha256").update(renderAgentMessage(user)).update(String(user.timestamp)).digest("hex");
+      const userDigest=metrics.userDigest(user);
       const rawRecords=messages.slice(userIndex+1);
       const activeRecords=input.compactActiveArchives?rawRecords.map(projectArchive):rawRecords;
       if(userDigest!==notes.userDigest || notes.count>activeRecords.length
@@ -417,7 +430,9 @@ function findLastUserIndex(messages: ReadonlyArray<AgentMessage>): number {
 }
 
 class MessageMetrics {
-  private readonly cache = new WeakMap<AgentMessage, { units: number; hash: string }>();
+  private readonly cache = new WeakMap<AgentMessage, { units: number; bytes: number; hash: string }>();
+  private readonly chains = new Map<string, { frames: string[]; digests: string[] }>();
+  private readonly userDigests = new WeakMap<AgentMessage, string>();
   constructor(private readonly immutable: boolean) {}
   private measure(message: AgentMessage) {
     const previous = this.immutable ? this.cache.get(message) : undefined;
@@ -427,25 +442,69 @@ class MessageMetrics {
     for (let i = 0; i < frame.length; i++) { const code = frame.charCodeAt(i); if (code >= 0x3400 && code <= 0x9fff) cjk++; }
     const transportUnits = ["user","assistant","toolResult"].includes(message.role)
       ? 4 * estimatePiContextTokens({messages:[message as Message]}) : 0;
-    const value = { units: Math.max(frame.length + 3 * cjk, transportUnits), hash: createHash("sha256").update(frame).digest("hex") };
+    const value = { units: Math.max(frame.length + 3 * cjk, transportUnits), bytes: Buffer.byteLength(frame), hash: createHash("sha256").update(frame).digest("hex") };
     if (this.immutable) this.cache.set(message, value);
     return value;
   }
-  invalidate(message: AgentMessage): void { this.cache.delete(message); }
+  invalidate(message: AgentMessage): void { this.cache.delete(message); this.userDigests.delete(message); }
+  userDigest(message: AgentMessage): string {
+    const cached = this.immutable ? this.userDigests.get(message) : undefined;
+    if (cached) return cached;
+    const digest = createHash("sha256").update(renderAgentMessage(message)).update(String(message.timestamp)).digest("hex");
+    if (this.immutable) this.userDigests.set(message, digest);
+    return digest;
+  }
   units(message: AgentMessage): number { return this.measure(message).units; }
   estimate(messages: readonly AgentMessage[]): number {
     let units = Math.max(0, messages.length - 1);
     for (const message of messages) units += this.units(message);
     return Math.ceil(units / 4);
   }
-  digest(messages: readonly AgentMessage[], count: number, prefix?: string): string {
-    let digest = prefix ?? createHash("sha256").update("").digest("hex");
-    for (let index = 0; index < count; index++) {
-      digest = extendDigest(digest,this.measure(messages[index]!).hash);
+  budgetCost(messages: readonly AgentMessage[], tokens: number, byteBudget: number): number {
+    let units = Math.max(0, messages.length - 1), bytes = units;
+    for (const message of messages) {
+      const measured = this.measure(message);
+      units += measured.units;
+      bytes += measured.bytes;
     }
-    return digest;
+    return Math.max(Math.ceil(units / 4), Math.ceil(bytes * tokens / byteBudget));
+  }
+  bytes(messages: readonly AgentMessage[]): number {
+    let bytes = Math.max(0, messages.length - 1);
+    for (const message of messages) bytes += this.measure(message).bytes;
+    return bytes;
+  }
+  digest(messages: readonly AgentMessage[], count: number, prefix?: string): string {
+    const seed = prefix ?? EMPTY_CONVERSATION_DIGEST;
+    if (count === 0) return seed;
+    // The chain retains only hashes, never message bodies. Validate each frame
+    // before reuse so retiring an archived observation invalidates its suffix.
+    if (!this.immutable || count > 4096) {
+      let digest = seed;
+      for (let i = 0; i < count; i++) digest = extendDigest(digest, this.measure(messages[i]!).hash);
+      return digest;
+    }
+    const key = seed + ":" + this.measure(messages[0]!).hash;
+    const chain = this.chains.get(key) ?? { frames: [], digests: [seed] };
+    let matched = 0;
+    while (matched < count && matched < chain.frames.length && chain.frames[matched] === this.measure(messages[matched]!).hash) matched++;
+    if (matched < count) {
+      chain.frames.length = matched;
+      chain.digests.length = matched + 1;
+      for (let i = matched; i < count; i++) {
+        const hash = this.measure(messages[i]!).hash;
+        chain.frames.push(hash);
+        chain.digests.push(extendDigest(chain.digests[i]!, hash));
+      }
+    }
+    this.chains.delete(key);
+    this.chains.set(key, chain);
+    if (this.chains.size > 4) this.chains.delete(this.chains.keys().next().value!);
+    return chain.digests[count]!;
   }
 }
+
+const EMPTY_CONVERSATION_DIGEST = createHash("sha256").update("").digest("hex");
 
 function extendDigest(prefix: string, frameHash: string): string {
   return createHash("sha256").update(prefix).update(frameHash).digest("hex");

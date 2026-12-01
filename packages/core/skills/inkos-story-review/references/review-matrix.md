@@ -1,32 +1,11 @@
-# Adaptive review matrix
+# Editorial perspectives
 
-Always inspect:
+Read for the experience this work wants to create. Consider the reader's curiosity, pleasure, understanding, emotion and recollection. What could only belong to this particular story? Which passages feel alive, and where does the reader's attention weaken?
 
-- user intent and durable constraints;
-- continuity and causal coherence;
-- character motivation and voice;
-- scene function and consequence;
-- information and evidence consistency;
-- prose clarity and viewpoint stability;
-- promised versus delivered emotion.
+Notice imaginative originality, natural expressive beauty and the vitality of the work in its chosen register. Consider what a bleak, grotesque, tragic, rebellious or ambiguous passage achieves as attentively as a hopeful or tender one. Evaluate the intended emotional effect, not whether the work offers comfort, redemption or a moral lesson.
 
-Adjust by form:
+Listen for changes in narrative distance and the music of sentences across a passage, individual voices, the natural complexity of motive and feeling, the narrator's attention, the specificity of the world, the music and precision of the language, and the relationship between quiet and eventful passages. Explore whether a turn feels earned in the story's own terms. Notice connections and resonances that become visible only across chapters.
 
-- Comedy may accept coincidence or exaggeration when setup, rhythm, and character logic support the joke.
-- Romance prioritizes relationship movement, subtext, and emotional credibility.
-- Mystery requires evidence visibility, fair inference, and controlled information release.
-- Commercial serials require continuation pressure without sacrificing scene completeness.
-- Literary work may trade plot velocity for perception, language, or thematic movement, but not for empty repetition.
+Consider long-form coherence over the available manuscript rather than testing every chapter against a uniform template. Look for choices that grow out of people, conflicts that make sense in the work's terms, traces of major events and elapsed time, and a recognizable narrative voice. Ordinary scenes, clean resolutions, recovery, deliberately simple characters, moral commentary and purposeful changes of register may all be appropriate. Only flag an absence or inconsistency when the text and its intended experience support a material problem. Distinguish a familiar but convincing choice from an interchangeable plot shortcut, a deliberate rhythmic pattern from monotonous pacing, and a character's own explicit thought from exposition that merely restates the scene. For technical or physical detail, distinguish an evidenced contradiction from uncertainty or an intentional rule of the fictional world. Keep these literary judgments separate from actual violations of established facts or character knowledge. Interpret an unusual device in context before offering an alternative. A deliberately slow passage, repetition, direct exposition, unanswered question or surprising character choice may be doing valuable work. Compare its actual effect with the author's intended experience. Factual continuity is a separate question grounded in established facts, not the generated plan.
 
-For every blocking issue, include evidence, impact, and a repair direction. Separate objective contradiction from taste preference.
-
-## Long-form progression
-
-- Read the chapter memo as the local delivery contract. Judge only populated requirements; a sparse memo is valid for a breather or aftermath chapter.
-- Inspect pacing across recent chapters, not from one chapter in isolation. Look for pressure, escalation, payoff, aftermath, and a durable change before another cycle starts.
-- A subplot or emotional arc advances only when action, knowledge, relationship, status, or interpretation changes. Repeating its name is not movement.
-- Track reader promises through concrete evidence and consequences. Curiosity can deepen, pause, or pay off, but unresolved expectation must not accumulate without visible progress.
-- Treat the supplied hook status as authority. Quote real hook ids and concrete chapter evidence; do not invent urgency from chapter age or silently promote a seed.
-- Compare viewpoint, character knowledge, motive, and voice against the governed context. Distinguish unchanged circumstances from an emotionally flat arc.
-
-Route the repair scope explicitly: `local` for sentence or narrow paragraph work, `structural` for scene, causality, timeline, viewpoint, character logic, or missing payoff, and `unknown` only when the evidence does not support either.
+For a meaningful finding, identify the passage and its reader effect. If different speakers seem interchangeable, consider their relationship, shared background and the particular purpose of each exchange. If figurative language or a closing reflection merely repeats an emotion already conveyed, cite both parts and explain the loss of resonance. Across chapters, recognize repeated rhetorical shapes only when they materially flatten the experience; an individual expression, aphorism, parallel sentence or deliberate refrain is not evidence of a defect by itself. For an explicitly requested anti-template or local prose review, concentrate on demonstrable viewpoint leaks, interchangeable voices, redundant emotional explanation, mechanically repeated pacing and unsupported professional detail when relevant. These are possible problems, not a checklist, and not an exhaustive definition of literary quality. If no material problem is evident, pass without inventing a finding. For a local issue, identify the exact source range, describe the concrete defect and suggest only the smallest useful change. Consider the smallest change that would strengthen it, whether a line, a scene or a broader structural choice. Recognize particular strengths with evidence. Mark uncertainty where the text or available context cannot support a judgment.

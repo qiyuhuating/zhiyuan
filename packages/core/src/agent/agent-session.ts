@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Agent } from "@mariozechner/pi-agent-core";
 import { preserveToolArgumentTypes } from "./tool-arguments.js";
+import { createGoalProposalTool } from "./goal-proposal-tool.js";
 import { ToolResultArchive } from "./tool-result-archive.js";
 import { createTurnCompletionTool, TurnArtifactDeliveries, TURN_COMPLETION_GUIDANCE, TURN_COMPLETION_TOOL, type TurnCompletion } from "./turn-completion.js";
 import type { AgentEvent, AgentMessage } from "@mariozechner/pi-agent-core";
@@ -18,7 +19,7 @@ import type {
 } from "@mariozechner/pi-ai";
 import type { PipelineRunner } from "../pipeline/runner.js";
 import { CreativeEpisodeStore } from "../harness/episode-store.js";
-import { CreativeHarnessRuntime, type HarnessEpisodeHandle } from "../harness/runtime.js";
+import { CreativeHarnessRuntime, type AgentExecutionMode, type HarnessEpisodeHandle } from "../harness/runtime.js";
 import { buildHarnessSystemPrompt } from "../harness/system-prompt.js";
 import { confirmedCapabilityBinding, buildProductionCapabilityRegistry } from "../harness/production-registry.js";
 import { createBuiltInWorkProfileRegistry } from "../harness/builtin-profiles.js";
@@ -60,7 +61,7 @@ import {
   sanitizeSkillTurnMessage,
   type ActivatedSkillGuidance,
 } from "./skill-tool.js";
-import { withExecutionEvidence } from "../harness/execution-evidence.js";
+import { withExecutionEvidence, type EvidenceEntry } from "../harness/execution-evidence.js";
 import { opaqueConversationId, runWithAgentTrajectory } from "../llm/agent-trajectory.js";
 import { guardedPiNonStreaming, guardedPiStream } from "./pi-stream.js";
 import { reduceSemanticText } from "../llm/semantic-reduction.js";
@@ -73,6 +74,8 @@ import { estimatePiContextTokens, estimateTextTokens } from "../llm/provider.js"
 export interface AgentSessionConfig {
   /** Unique session identifier (typically the BookSession id). */
   sessionId: string;
+  /** Plan mode exposes only read capabilities, independently of model instructions. */
+  executionMode?: AgentExecutionMode;
   /** Book ID, or null if in "new book" mode. */
   bookId: string | null;
   /** Studio conversation surface. Used to narrow the visible tools. */
@@ -228,6 +231,7 @@ interface CachedAgent {
   allowSystemFileRead: boolean;
   backgroundTaskContext: string | undefined;
   suppressProductionTools: boolean;
+  executionMode: AgentExecutionMode;
   currentAttachmentPaths: string[];
   lastCommittedSeq: number;
   transcriptFingerprint?: string;
@@ -882,7 +886,12 @@ async function runAgentSessionUnlocked(
   const model = resolveModel(config.model);
   const requestedModelIdentity = `${agentModelIdentity(model)}|stream:${config.stream ?? true}|proxy:${config.proxyUrl ?? ""}`;
   const allowSystemFileRead = config.allowSystemFileRead ?? envFlagEnabled(process.env.INKOS_AGENT_ALLOW_SYSTEM_READ, false);
-  const suppressProductionTools = config.suppressProductionTools ?? false;
+  const executionMode = config.executionMode ?? "chat";
+  if (executionMode !== "chat" && executionMode !== "plan") throw new Error("Invalid agent execution mode.");
+  if (executionMode === "plan" && (isHostConfirmedAction(actionSource, requestedIntent) || config.resumeAction)) {
+    throw Object.assign(new Error("Plan mode cannot execute a confirmed or resumed action."), { code: "PLAN_MODE_READ_ONLY" });
+  }
+  const suppressProductionTools = executionMode === "plan" || (config.suppressProductionTools ?? false);
   const profiles = createBuiltInWorkProfileRegistry(projectRoot);
   const surfaceBinding = resolveSessionHarnessBinding({ sessionKind, bookId, sessionId });
   const workId = config.workId === undefined
@@ -930,7 +939,7 @@ async function runAgentSessionUnlocked(
     const readPermissionChanged = cached.allowSystemFileRead !== allowSystemFileRead;
     const playWorldChanged = cached.playWorldExists !== playWorldExists;
     const backgroundTaskContextChanged = cached.backgroundTaskContext !== config.backgroundTaskContext;
-    const suppressProductionToolsChanged = cached.suppressProductionTools !== suppressProductionTools;
+    const suppressProductionToolsChanged = cached.suppressProductionTools !== suppressProductionTools || cached.executionMode !== executionMode;
     const historyScopeChanged = cached.historyScope !== (config.historyScope ?? "full");
     const transcriptChanged = cached.lastCommittedSeq !== currentRevision.lastCommittedSeq || cached.transcriptFingerprint !== currentRevision.fingerprint;
 
@@ -1033,6 +1042,7 @@ async function runAgentSessionUnlocked(
           ? toolArchive.project(result, config.historyScope === "window") : Promise.resolve(result);
       },
       includeAction: (capabilityId, action) => {
+        if (executionMode === "plan" && action.risk !== "read") return false;
         if (confirmedCapabilityAction) {
           return capabilityId === confirmedCapabilityAction.capabilityId && action.id === confirmedCapabilityAction.actionId;
         }
@@ -1047,6 +1057,7 @@ async function runAgentSessionUnlocked(
         const ephemeral = cached.currentEpisode === null;
         const handle = cached.currentEpisode ?? cached.harnessRuntime.startEpisode({
           profileId: cached.profileId,
+          mode: executionMode,
           work,
         });
         cached.activeActions++;
@@ -1113,9 +1124,13 @@ async function runAgentSessionUnlocked(
         : {}),
       ...(config.resumeAction ? { resumeAfterAction: true } : {}),
     });
-    const systemPrompt = [baseSystemPrompt, TURN_COMPLETION_GUIDANCE, config.backgroundTaskContext]
+    const planGuidance = executionMode === "plan"
+      ? "PLAN MODE: inspect existing evidence and constraints using read-only tools. Produce a concrete plan with dependencies, input revisions, resource limits, acceptance criteria and required author approval. Do not execute the plan or claim delivery."
+      : undefined;
+    const systemPrompt = [baseSystemPrompt, TURN_COMPLETION_GUIDANCE, planGuidance, config.backgroundTaskContext]
       .filter(Boolean).join("\n\n");
     const tools = [...visibleTools,
+          ...(!confirmedCapabilityAction && !entryCreation && actionSource === "free-text" ? [createGoalProposalTool({projectRoot,sessionId,profileId,workId})] : []),
           ...(visibleTools.some(tool => tool.name === "workspace__read" || tool.name === "workspace__retrieve_material") ? [toolArchive.tool()] : []),
           createTurnCompletionTool({
           state: () => cached ?? { activeActions: 0, hasDelivery: false, deliveryFailed: false },
@@ -1126,8 +1141,8 @@ async function runAgentSessionUnlocked(
     const canReadArchives = tools.some(tool => tool.name === 'read_archived_tool_result');
     const historyIdentity = createHash("sha256").update(JSON.stringify({
       model: model.id, provider: model.provider, api: model.api, baseUrl: model.baseUrl,
-      profile: profileId, work: workId, sessionKind, language, budget: budgetTokens,
-      promptVersion: 4,
+      profile: profileId, work: workId, sessionKind, language, budget: budgetTokens, executionMode,
+      promptVersion: 5,
     })).digest("hex");
     const checkpointStore = new ConversationCheckpointStore(projectRoot,sessionId,historyIdentity);
     const recoveryIdentity = createHash("sha256").update(JSON.stringify({historyIdentity,canReadArchives,compat:model.compat})).digest("hex");
@@ -1246,6 +1261,7 @@ async function runAgentSessionUnlocked(
       allowSystemFileRead,
       backgroundTaskContext: config.backgroundTaskContext,
       suppressProductionTools,
+      executionMode,
       currentAttachmentPaths: (config.attachments ?? [])
         .map((attachment) => attachment.storedPath?.trim())
         .filter((path): path is string => Boolean(path)),
@@ -1346,6 +1362,7 @@ async function runAgentSessionUnlocked(
   }
   const episodeHandle = cached.harnessRuntime.startEpisode({
     profileId: cached.profileId,
+    mode: executionMode,
     work,
     authorRequest: userMessage,
     baselineWork: config.baselineWork,
@@ -1442,9 +1459,11 @@ async function runAgentSessionUnlocked(
 
   try {
     config.signal?.throwIfAborted();
-    await withExecutionEvidence((type, payload) => cached!.harnessRuntime.episodes.append({
-      episodeId: episodeHandle.episode.id, workId: episodeHandle.episode.workId, type, payload,
-    }), () => runWithAgentTrajectory({
+    const evidence=(type:string,payload:Record<string,unknown>)=>({episodeId:episodeHandle.episode.id,workId:episodeHandle.episode.workId,type,payload});
+    await withExecutionEvidence(Object.assign(
+      (type:string,payload:Record<string,unknown>)=>cached!.harnessRuntime.episodes.append(evidence(type,payload)),
+      {batch:(entries:readonly EvidenceEntry[])=>cached!.harnessRuntime.episodes.appendBatch(entries.map(([type,payload])=>evidence(type,payload)))},
+    ), () => runWithAgentTrajectory({
       conversationId: opaqueConversationId(sessionId),
       runId: requestId,
       agentRole: "main",

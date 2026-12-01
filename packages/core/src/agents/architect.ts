@@ -136,8 +136,8 @@ ${reviseFrom.userFeedback || "（无）"}
       ? `Platform: ${book.platform}\nGenre: ${book.genre}\nTarget chapters: ${book.targetChapters}\nChapter length: ${book.chapterWordCount}\nTitle: ${book.title}`
       : `平台：${book.platform}\n题材：${book.genre}\n目标章数：${book.targetChapters}\n每章字数：${book.chapterWordCount}\n标题：${book.title}`;
     return language === "en"
-      ? `Create the Work foundation using the activated professional Skills and supplied authority.${contextBlock}${reviewFeedbackBlock}\n\n## Work metadata\n${metadata}\n\nSubmit readable foundation artifacts and the small structured rules surface through the required tools.`
-      : `按已激活的专业 Skill 和输入权威生成作品基础设定。${contextBlock}${reviewFeedbackBlock}\n\n## 作品元信息\n${metadata}\n\n通过指定工具提交可读基础资产和少量结构化规则。`;
+      ? `Create the Work foundation using the activated professional Skills and supplied authority.${contextBlock}${reviewFeedbackBlock}\n\n## Work metadata\n${metadata}\n\nSubmit readable foundation artifacts and the small structured rules surface through the required tools. Mark proposed future events as provisional unless explicitly fixed by the author. Keep invented rules minimal and leave room for discovery; do not convert craft preferences into mandatory canon.`
+      : `按已激活的专业 Skill 和输入权威生成作品基础设定。${contextBlock}${reviewFeedbackBlock}\n\n## 作品元信息\n${metadata}\n\n通过指定工具提交可读基础资产和少量结构化规则。未被作者明确规定的未来事件只是暂定方向；少设不必要的硬性规则，为创作留出发现和变化的空间，不把写作偏好变成强制正典。`;
   }
   async writeFoundationFiles(
     bookDir: string,
@@ -318,15 +318,15 @@ ${reviseFrom.userFeedback || "（无）"}
     const castContext=`${input.userMessage}\n\n${outline.storyFrame}\n\n${outline.volumeMap}\n\n${details.bookRules}`;
     const {result:cast} = await this.submitStructured([
       {role:"system",content:input.language==="en"
-        ? "List the named people who shape the opening conflict. Submit only their names and major/minor roles. Do not expand unnamed occupational groups into invented biographies."
-        : "列出影响开篇冲突的具名人物，只提交姓名和主要/次要角色级别，不把无名岗位群体扩写成虚构人物。"},
+        ? "List the named people who matter to the opening as individuals, including ordinary relationships or quiet encounters when appropriate. Submit their names and major/minor roles. Keep the cast as small or large as the story needs; incidental people need not receive cards."
+        : "列出对开篇具有意义的具名人物，包括日常关系与安静的相遇。只提交姓名和主要/次要角色级别。人物多少取决于作品，偶然出场的人不必建立角色卡。"},
       {role:"user",content:castContext},
     ],{name:"submit_foundation_cast_index",label:"Identify opening cast",description:"Submit the names and tiers of the opening cast.",parameters:FoundationCastIndexToolSchema},
     {temperature:input.temperature,maxTokens:Math.min(2048,this.ctx.client.defaults.maxTokens)});
     const {result:cards} = await this.submitStructured([
       {role:"system",content:input.language==="en"
-        ? "Create concise character cards for the named people who shape the opening conflict. Ground each card in the supplied story. Give present motive, knowledge, relationship pressure and limits in about 80–120 words; avoid repeating the plot or expanding unnamed occupational groups into full biographies."
-        : "为影响开篇冲突的具名人物写简明角色卡。每人约150—250字，写清当下动机、已知信息、关系压力与能力边界，依据已给定故事，不重复整篇情节，不把无名岗位群体扩写成完整传记。"},
+        ? "Imagine each person as an individual within the supplied story. Write an opening portrait in freely chosen prose, giving it the particularity and depth that this person and the work deserve. People with similar temperaments may differ subtly in what they notice, enjoy, fear, assume or do with different company. A simple, stable or deliberately flat character is also valid. Initial portraits are starting points, not permanent behavioral scripts; leave unknowns and future development open. No fixed fields or uniform card length."
+        : "依据已有故事，将每个人想象成独立的人，以自由的文字写下开篇画像，深浅和篇幅由这个人物与作品决定。性格相近的人，也可能在注意什么、喜欢什么、如何理解别人、与不同人相处时有细微差异。简单、始终如一或有意扁平的人物也成立。初始画像是创作起点，不是永久行为脚本；允许未知，留出自然变化的空间。无需固定字段或统一字数。"},
       {role:"user",content:castContext},
     ],{name:"submit_foundation_cast_documents",label:"Submit opening character cards",description:"Submit each character card as text in its named field.",parameters:foundationCastDocumentsToolSchema(cast.roles)},
     {temperature:input.temperature,maxTokens:Math.min(8192,this.ctx.client.defaults.maxTokens)});

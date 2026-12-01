@@ -12,6 +12,7 @@ export async function persistChapterArtifacts(params: {
   readonly chapterNumber: number;
   readonly chapterTitle: string;
   readonly auditResult: AuditResult;
+  readonly editorialStatus?:ChapterMeta["editorialStatus"];
   readonly finalWordCount: number;
   readonly lengthTelemetry?: LengthTelemetry;
   readonly tokenUsage?: ChapterPersistenceUsage;
@@ -30,6 +31,7 @@ export async function persistChapterArtifacts(params: {
     updatedAt: now,
     observations: [...params.auditResult.observations],
     provenance: "generated",
+    ...(params.editorialStatus?{editorialStatus:params.editorialStatus}:{}),
     lengthTelemetry: params.lengthTelemetry,
     tokenUsage: params.tokenUsage,
   };

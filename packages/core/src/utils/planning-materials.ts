@@ -1,6 +1,19 @@
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
+const emptyControlDocuments=new Set([
+  "# 作者意图\n\n（在这里描述这本书的长期创作方向。）",
+  "# Author Intent\n\n(Describe the long-horizon vision for this book here.)",
+  "# 当前聚焦\n\n## 当前重点\n\n（描述接下来 1-3 章最需要优先推进的内容。）",
+  "# Current Focus\n\n## Active Focus\n\n(Describe what the next 1-3 chapters should prioritize.)",
+]);
+
+/** An untouched form is not author direction. Never strip a partially filled document. */
+export function actualAuthorDirection(text:string):string{
+  const value=text.replace(/\r\n/g,"\n").trim();
+  return emptyControlDocuments.has(value)?"":text.trim();
+}
+
 export interface PlanningSeedMaterials {
   readonly authorIntent: string;
   readonly currentFocus: string;
@@ -17,7 +30,7 @@ async function readFileOrDefault(path: string): Promise<string> {
   }
 }
 
-async function readPreviousEndingExcerpt(
+export async function readPreviousEndingExcerpt(
   bookDir: string,
   chapterNumber: number,
 ): Promise<string | undefined> {
@@ -73,8 +86,8 @@ export async function loadPlanningSeedMaterials(params: {
   ]);
 
   return {
-    authorIntent,
-    currentFocus,
+    authorIntent:actualAuthorDirection(authorIntent),
+    currentFocus:actualAuthorDirection(currentFocus),
     brief,
     previousEndingExcerpt,
   };

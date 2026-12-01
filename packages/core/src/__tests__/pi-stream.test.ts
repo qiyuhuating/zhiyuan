@@ -409,11 +409,10 @@ describe("guardedPiNonStreaming", () => {
       expect(expressive.content).toBe("Mara returns the sealed receipt.\n\nLittle did she know, the owner had been waiting.");
       expect(calls).toEqual(["submit_chapter_draft","submit_runtime_state_delta"]);
       calls.length=0;
-      const repaired=await writer.writeChapter({...writerInput,book:{...writerInput.book,styleRepair:true}});
-      expect(repaired.content).toBe("Mara returns the sealed receipt.\n\nThe owner stood by the door, waiting.");
-      expect(calls).toEqual(["submit_chapter_draft","submit_style_repairs","submit_runtime_state_delta"]);
-      expect(settledPrompt).toContain("The owner stood by the door, waiting.");
-      expect(settledPrompt).not.toContain("Little did she know");
+      const legacy=await writer.writeChapter({...writerInput,book:{...writerInput.book,styleRepair:true}});
+      expect(legacy.content).toBe(expressive.content);
+      expect(calls).toEqual(["submit_chapter_draft","submit_runtime_state_delta"]);
+      expect(settledPrompt).toContain("Little did she know");
     }finally{evictAgentCache('initialization');await rm(root,{recursive:true,force:true});}
   });
   it('repairs an invalid world proposal before one commit and delivers without another main-model call',async()=>{
@@ -489,14 +488,14 @@ describe("guardedPiNonStreaming", () => {
       expect((await listWorkManifests(root)).map(work => work.id)).toEqual(["receipt"]);
       const facts=actionResultFacts(result.details);
       const expected={title:"Borrowed Receipt",chapterCount:2,totalLength:60,unit:"words",openingHookLength:10,chapterLengths:[{number:1,length:25},{number:2,length:25}]};
-      expect(facts.delivery).toMatchObject({status:"checks_passed",measurements:expected,target:{title:"Borrowed Receipt",minChapterLength:20,maxChapterLength:30,openingHookChars:10}});
+      expect(facts.delivery).toMatchObject({status:"checks_passed",editorialStatus:"draft",measurements:expected,target:{title:"Borrowed Receipt",minChapterLength:20,maxChapterLength:30,openingHookChars:10}});
       expect(calls.submit_short_outline).toBe(2);expect(calls.submit_short_draft_batch).toBe(1);
       expect(calls.submit_short_opening_hook).toBe(1);expect(calls.submit_short_revision_chapter).toBe(4);
       const final=await readFile(join(root,"works/receipt/source/final/short-story.json"),"utf8");
       expect(JSON.parse(final).chapters[0]).toEqual(partial.chapters[0]);
       const context=pipeline.createAgentContext("short-draft-review");
       const resumed=await runShortFictionStage({projectRoot:root,storyId:"receipt",direction:"",stage:"review",language:"en",cover:false,runtimes:{planner:context,writer:context,draftReview:context,package:context}});
-      expect(resumed.delivery).toMatchObject({measurements:expected,target:{title:"Borrowed Receipt",minChapterLength:20,maxChapterLength:30,openingHookChars:10}});
+      expect(resumed.delivery).toMatchObject({editorialStatus:"passed",measurements:expected,target:{title:"Borrowed Receipt",minChapterLength:20,maxChapterLength:30,openingHookChars:10}});
       expect(await readFile(join(root,"works/receipt/source/final/short-story.json"),"utf8")).toBe(final);
       expect(calls.submit_short_draft_batch).toBe(1);
       const revise=createShortFictionReviseTool(pipeline,root,"receipt");

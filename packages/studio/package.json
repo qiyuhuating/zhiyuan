@@ -24,7 +24,7 @@
     "dev:server": "INKOS_STUDIO_PORT=4569 INKOS_PROJECT_ROOT=../.. tsx watch src/api/index.ts",
     "build": "npm run build:client && npm run build:server",
     "build:client": "vite build",
-    "build:server": "tsc -p tsconfig.server.json",
+    "build:server": "tsc -p tsconfig.server.json && vite build --config vite.desktop.config.ts",
     "preview": "vite preview",
     "test": "vitest run",
     "test:flows": "vitest run src/__tests__/*.flow.test.ts src/__tests__/authoring-confirm-flow.test.ts",
@@ -47,8 +47,8 @@
     "@streamdown/mermaid": "^1.0.2",
     "@tailwindcss/vite": "^4.0.0",
     "@types/node": "^22.0.0",
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^4.4.0",
     "@xyflow/react": "^12.11.1",
     "ai": "^6.0.159",
@@ -59,8 +59,8 @@
     "lucide-react": "^0.577.0",
     "motion": "^12.38.0",
     "nanoid": "^5.1.7",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
     "shadcn": "^4.2.0",
     "shiki": "^4.0.2",
     "streamdown": "^2.5.0",
@@ -74,6 +74,6 @@
     "zustand": "^5.0.12"
   },
   "engines": {
-    "node": ">=22.16.0"
+    "node": ">=26.14.0 <27"
   }
 }

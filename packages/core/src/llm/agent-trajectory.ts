@@ -26,6 +26,8 @@ export interface ThinkingTrace {
 
 interface AgentTrajectoryScope extends AgentTrajectoryScopeInput {
   readonly counter: { piTurn: number };
+  /** A delegated task belongs to the parent turn that admitted it, even if it finishes later. */
+  readonly delegatedPiTurn?: number;
 }
 
 const trajectoryStorage = new AsyncLocalStorage<AgentTrajectoryScope>();
@@ -51,6 +53,7 @@ export function runWithAgentTrajectoryRole<T>(
   return trajectoryStorage.run({
     ...current,
     agentRole,
+    delegatedPiTurn: agentRole === "main" ? undefined : current.delegatedPiTurn ?? Math.max(current.counter.piTurn,1),
     ...(parentToolCallId ? { parentToolCallId } : {}),
   }, task);
 }
@@ -59,6 +62,11 @@ export function runAsWorkflowTrajectory<T>(task: () => T): T {
   const current = trajectoryStorage.getStore();
   if (!current || current.agentRole !== "main") return task();
   return runWithAgentTrajectoryRole("workflow", task);
+}
+
+export function modelAdmissionPriority(): 0|1|2 {
+  const role=trajectoryStorage.getStore()?.agentRole;
+  return role==="main"?0:role==="workflow"?2:1;
 }
 
 export function beginAgentModelCall(): AgentModelCallTrace | undefined {
@@ -72,7 +80,7 @@ export function beginAgentModelCall(): AgentModelCallTrace | undefined {
     runId: current.runId,
     modelCallId: randomUUID(),
     agentRole: current.agentRole,
-    piTurnIndex: Math.max(current.counter.piTurn, 1),
+    piTurnIndex: current.delegatedPiTurn ?? Math.max(current.counter.piTurn, 1),
     ...(current.parentToolCallId ? { parentToolCallId: current.parentToolCallId } : {}),
   };
 }

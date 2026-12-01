@@ -269,3 +269,49 @@ describe("Pi worker harness", () => {
     });
   });
 });
+
+it("keeps concurrent worker inputs, results and cancellation local to each invocation",async()=>{
+  const first=new AbortController(),second=new AbortController();
+  let finishSecond!:(value:unknown)=>void;
+  chatCompletionMock.mockImplementation((_client,_model,messages,options:{signal?:AbortSignal})=>{
+    const text=messages.find((m:{role:string})=>m.role==="user").content;
+    return new Promise((resolve,reject)=>{
+      if(text==="second") finishSecond=resolve;
+      options.signal?.addEventListener("abort",()=>reject(options.signal?.reason),{once:true});
+    });
+  });
+  const a=runWorkerAgent(client(),"deepseek-v4-flash",[{role:"user",content:"first"}],{signal:first.signal});
+  const b=runWorkerAgent(client(),"deepseek-v4-flash",[{role:"user",content:"second"}],{signal:second.signal});
+  const rejected=expect(a).rejects.toThrow("stop first");
+  await vi.waitFor(()=>expect(chatCompletionMock).toHaveBeenCalledTimes(2));
+  first.abort(new DOMException("stop first","AbortError"));
+  finishSecond({content:"second result",usage:{promptTokens:3,completionTokens:2,totalTokens:5}});
+  await rejected;
+  expect(await b).toEqual({content:"second result",usage:{promptTokens:3,completionTokens:2,totalTokens:5}});
+  expect(second.signal.aborted).toBe(false);
+  const inputs=chatCompletionMock.mock.calls.map(call=>call[2]);
+  expect(inputs).toEqual(expect.arrayContaining([[{role:"user",content:"first"}],[{role:"user",content:"second"}]]));
+});
+
+it("accepts only the first validated structured result within a worker invocation",async()=>{
+  const {createAssistantMessageEventStream}=await import("@mariozechner/pi-ai");
+  guardedPiStreamMock.mockReset();
+  guardedPiStreamMock.mockImplementation(model=>{
+    const stream=createAssistantMessageEventStream();
+    const message={
+      role:"assistant" as const,api:model.api,provider:model.provider,model:model.id,
+      content:[{type:"toolCall" as const,id:"first",name:"submit_result",arguments:{value:"first"}},{type:"toolCall" as const,id:"second",name:"submit_result",arguments:{value:"second"}}],
+      usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:"toolUse" as const,timestamp:Date.now(),
+    };
+    stream.push({type:"done",reason:"toolUse",message});stream.end(message);return stream;
+  });
+  const validate=vi.fn((value:{value:string})=>value);
+  const events:string[]=[];
+  const result=await withExecutionEvidence(type=>events.push(type),()=>runWorkerAgentTool(client(),"deepseek-v4-flash",[{role:"user",content:"submit one result"}],{
+    name:"submit_result",label:"Submit result",description:"Submit one result",parameters:Type.Object({value:Type.String()}),validate,
+  }));
+  expect(result).toEqual({value:"first"});
+  expect(validate).toHaveBeenCalledTimes(1);
+  expect(events).toContain("worker-result-duplicate");
+  expect(guardedPiStreamMock).toHaveBeenCalledTimes(1);
+});

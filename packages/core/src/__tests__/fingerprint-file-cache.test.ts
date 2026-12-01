@@ -36,3 +36,18 @@ describe("fingerprint file cache", () => {
     }
   });
 });
+
+it("reuses an unchanged decode but never treats a recent same-size rewrite as the same revision",async()=>{
+  const root=await mkdtemp(join(tmpdir(),"fingerprint-recent-"));
+  const path=join(root,"source");
+  try{
+    const cache=new FingerprintFileCache(text=>({text}));
+    await writeFile(path,"first");
+    const initial=await cache.readVersioned(path);
+    expect((await cache.readVersioned(path)).value).toBe(initial.value);
+    await writeFile(path,"other");
+    const changed=await cache.readVersioned(path);
+    expect(changed.value.text).toBe("other");
+    expect(changed.revision).not.toBe(initial.revision);
+  }finally{await rm(root,{recursive:true,force:true});}
+});

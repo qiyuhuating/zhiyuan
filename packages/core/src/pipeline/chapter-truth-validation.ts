@@ -1,5 +1,5 @@
 import type { StateValidationAuthorityContext, ValidationResult, StateValidatorAgent } from "../agents/state-validator.js";
-import type { WriteChapterOutput, WriterAgent } from "../agents/writer.js";
+import type { TokenUsage, WriteChapterOutput, WriterAgent } from "../agents/writer.js";
 import type { BookConfig } from "../models/book.js";
 import type { ContextPackage } from "../models/input-governance.js";
 import type { Logger } from "../utils/logger.js";
@@ -36,8 +36,11 @@ export async function validateChapterTruthPersistence(params: {
 }): Promise<{
   readonly validation: ValidationResult;
   readonly persistenceOutput: WriteChapterOutput;
+  readonly tokenUsage: TokenUsage;
 }> {
   let validation: ValidationResult;
+  let tokenUsage: TokenUsage = {promptTokens:0,completionTokens:0,totalTokens:0};
+  const addUsage = (usage?:TokenUsage) => { if(usage) tokenUsage = {promptTokens:tokenUsage.promptTokens+usage.promptTokens,completionTokens:tokenUsage.completionTokens+usage.completionTokens,totalTokens:tokenUsage.totalTokens+usage.totalTokens}; };
   let persistenceOutput = params.persistenceOutput;
 
   try {
@@ -51,6 +54,7 @@ export async function validateChapterTruthPersistence(params: {
       params.language,
       params.authorityContext,
     );
+    addUsage(validation.tokenUsage);
   } catch (error) {
     params.logger?.warn(`State validation error for chapter ${params.chapterNumber}: ${String(error)}`);
     return {
@@ -64,6 +68,7 @@ export async function validateChapterTruthPersistence(params: {
         }],
       },
       persistenceOutput: await preserveCanonicalRuntimeState(params, persistenceOutput),
+      tokenUsage,
     };
   }
 
@@ -99,12 +104,15 @@ export async function validateChapterTruthPersistence(params: {
     persistenceOutput = recovery.kind === "reconciled"
       ? recovery.output
       : await preserveCanonicalRuntimeState(params, recovery.output);
+    addUsage(recovery.output.tokenUsage);
+    addUsage(recovery.validation.tokenUsage);
     validation = recovery.validation;
   }
 
   return {
     validation,
     persistenceOutput,
+    tokenUsage,
   };
 }
 
