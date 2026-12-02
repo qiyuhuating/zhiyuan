@@ -1057,3 +1057,15 @@ describe("guardedPiNonStreaming", () => {
     expect(continuation.messages.find((message: {role: string}) => message.role === "assistant").reasoning_content).toBe("Provider planning state");
   });
 });
+
+it("encodes the exact OpenAI request bytes including Unicode and certified messages",async()=>{
+  const {encodeOpenAIChatRequest,toOpenAIChatMessages}=await import("../agent/openai-chat-wire.js");
+  const {AuditMessageProjection}=await import("../harness/audit-message-projection.js");
+  const projection=new AuditMessageProjection();
+  const user=projection.adopt({role:"user" as const,content:"\u4e2d\u6587\ud83d\ude00\ud800\n\\\"",timestamp:0});
+  const context:Context={systemPrompt:"system",messages:[user,{role:"user",content:[{type:"text",text:"\u6d4b\u8bd5"}],timestamp:1}]};
+  const fields={model:"fixture",messages:[],stream:false,temperature:0,omitted:undefined};
+  const expected=Buffer.from(JSON.stringify({...fields,messages:toOpenAIChatMessages(context)}));
+  expect(encodeOpenAIChatRequest(fields,context)).toEqual(expected);
+  expect(encodeOpenAIChatRequest(fields,context)).toEqual(expected);
+});
