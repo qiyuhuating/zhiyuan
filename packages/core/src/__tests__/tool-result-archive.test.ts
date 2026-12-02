@@ -45,13 +45,15 @@ describe("session tool result archive", () => {
       const directory=join(root,".inkos","tool-results",scope);
       expect(JSON.parse(await readFile(join(directory,ref.id+".json"),"utf8"))).toEqual(original);
       expect(await archive.restoreResult(ref.id)).toEqual(original);
+      expect(await archive.project(original)).toEqual(projected);
       await expect(archive.read(ref.id,1)).rejects.toThrow("verified page boundary");
       const pagePath=join(directory,ref.id+".txt");
       const textBytes=await readFile(pagePath);
       const changed=Buffer.from(textBytes);changed[1]=changed[1]!^1;
       await writeFile(pagePath,changed);
       await expect(archive.read(ref.id,0)).rejects.toThrow("page integrity mismatch");
-      await writeFile(pagePath,textBytes);
+      expect(await archive.project(original)).toEqual(projected);
+      expect(await readFile(pagePath)).toEqual(textBytes);
       const manifestPath=join(directory,ref.id+".manifest");
       const manifest=await readFile(manifestPath);
       const changedManifest=Buffer.from(manifest);changedManifest[0]=changedManifest[0]!^1;

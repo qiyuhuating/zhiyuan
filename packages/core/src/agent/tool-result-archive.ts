@@ -33,7 +33,7 @@ async function publish(path: string, data: string | Buffer): Promise<void> {
   }
 }
 
-function buildManifest(bytes:Buffer, full:string, contentHash:string):Manifest {
+function buildManifest(bytes:Buffer, resultHash:string, contentHash:string):Manifest {
   const pages:Manifest["pages"]=[];
   for(let offset=0;offset<bytes.length;){
     let end=Math.min(offset+PAGE_BYTES,bytes.length);
@@ -41,7 +41,7 @@ function buildManifest(bytes:Buffer, full:string, contentHash:string):Manifest {
     pages.push({offset,length:end-offset,hash:sha256(bytes.subarray(offset,end))});
     offset=end;
   }
-  return {version:1,resultHash:sha256(full),contentHash,bytes:bytes.length,pages};
+  return {version:1,resultHash,contentHash,bytes:bytes.length,pages};
 }
 
 function boundedFacts(details:unknown) {
@@ -52,7 +52,7 @@ function boundedFacts(details:unknown) {
 export class ToolResultArchive {
   private readonly directory: string;
   // Cache only file identities, never archived text, manifests or results.
-  private readonly published = new Map<string,string>();
+  private readonly published = new Map<string,{id:string;identity:string;contentHash:string;textHash:string}>();
 
   constructor(projectRoot: string, sessionId: string) {
     this.directory = join(projectRoot, ".inkos", "tool-results", sha256(sessionId));
@@ -73,15 +73,22 @@ export class ToolResultArchive {
     if (bytes <= (window?WINDOW_THRESHOLD:ARCHIVE_THRESHOLD)) return result;
     const details = result.details as Record<string, unknown> | undefined;
     const full = JSON.stringify(result);
-    const contentHash = sha256(JSON.stringify(result.content));
-    const textBytes=Buffer.from(text,"utf8");
-    const manifest=buildManifest(textBytes,full,contentHash);
-    const encoded=JSON.stringify(manifest);
-    // Oversized observations remain intact rather than publish an incomplete index.
-    if(Buffer.byteLength(encoded)>MAX_MANIFEST_BYTES)return result;
-    const id=sha256(encoded);
-    const previous=this.published.get(id);
-    if(!previous||previous!==await this.fileIdentity(id)){
+    const resultHash=sha256(full);
+    const contentHash=sha256(JSON.stringify(result.content));
+    const textHash=sha256(text);
+    // A matching result and content digest identifies the same canonical page index.
+    // Check all three file identities before reusing it; never cache source bodies.
+    const previous=this.published.get(resultHash);
+    let id:string;
+    if(previous&&previous.contentHash===contentHash&&previous.textHash===textHash&&previous.identity===await this.fileIdentity(previous.id)){
+      id=previous.id;
+    }else{
+      const textBytes=Buffer.from(text,"utf8");
+      const manifest=buildManifest(textBytes,resultHash,contentHash);
+      const encoded=JSON.stringify(manifest);
+      // Oversized observations remain intact rather than publish an incomplete index.
+      if(Buffer.byteLength(encoded)>MAX_MANIFEST_BYTES)return result;
+      id=sha256(encoded);
       await mkdir(this.directory, { recursive: true });
       // The two data files are independent. Wait for both before publishing
       // the authenticated manifest, including on failure.
@@ -90,7 +97,7 @@ export class ToolResultArchive {
       // Publish the authenticated page index last. Its digest is the address.
       await publish(join(this.directory,id+".manifest"),encoded);
       const identity=await this.fileIdentity(id);
-      if(identity)this.published.set(id,identity);
+      if(identity)this.published.set(resultHash,{id,identity,contentHash,textHash});
       if(this.published.size>128)this.published.delete(this.published.keys().next().value!);
     }
     const reference:Reference={id,bytes,contentHash};

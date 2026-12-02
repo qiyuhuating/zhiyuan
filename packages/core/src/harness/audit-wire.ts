@@ -45,7 +45,9 @@ export class AuditWireEncoder {
       if(value===null||value===undefined||typeof value==="boolean"||typeof value==="number")return value;
       if(typeof value!=="object"||types.isProxy(value)||"toJSON" in value)throw UNSUPPORTED;
       const message=certifiedAuditMessage(value);
-      if(message!==undefined&&message.length>=MIN_LENGTH){
+      // Short immutable messages also recur on every model call. Intern their
+      // canonical JSON rather than inspecting each property again.
+      if(message!==undefined&&message.length>=256){
         const ref=reference(message,"m");
         if(ref!==undefined){
           units+=message.length;

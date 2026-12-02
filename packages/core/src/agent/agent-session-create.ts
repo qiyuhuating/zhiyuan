@@ -275,6 +275,7 @@ export async function createCachedAgent(resolved:ResolvedAgentSession):Promise<C
     const declaration=toToolDeclaration(tool);
     if(declaration.constrainedSampling&&typeof declaration.constrainedSampling==="object")
       declaration.constrainedSampling=structuredClone(declaration.constrainedSampling);
+    Object.defineProperty(declaration,Symbol.for("zhiyuan.immutableToolDeclaration"),{value:true});
     return declaration;
   });
   const hostSystem = auditProjection.adopt(createInitialSystemMessage(systemPrompt,declarations)!);
