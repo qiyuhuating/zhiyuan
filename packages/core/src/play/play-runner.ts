@@ -20,6 +20,7 @@ import { PlayStore, type PlayWorld } from "./play-store.js";
 import { createPlayPresentation } from "./play-presentation.js";
 import type { PlayGraphSnapshot } from "./play-db.js";
 import { syncWorkSourceArtifacts, captureWorkSourceState, changedWorkSourcePaths } from "../harness/source-sync.js";
+import { recordExecutionEvidence } from "../harness/execution-evidence.js";
 import { compileContext, ContextSourceRegistry, type ContextFragment } from "../harness/context-compiler.js";
 import { createBuiltInWorkProfileRegistry } from "../harness/builtin-profiles.js";
 import { semanticInputBudget } from "../llm/semantic-input.js";
@@ -503,6 +504,7 @@ export class PlayRunner {
           })
         : undefined,
     });
+    if (compiled.trace.fallbackReason) recordExecutionEvidence("context-compiled", { worker: "play", trace: compiled.trace });
     return compiled.markdown;
   }
 

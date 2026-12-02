@@ -1,5 +1,5 @@
 import { BaseAgent } from "./base.js";
-import type { ContextFragment, SemanticContextCompileResult } from "../harness/context-compiler.js";
+import { SemanticSummaryOverflowError, type ContextFragment, type SemanticContextCompileResult } from "../harness/context-compiler.js";
 import { estimateTextTokens } from "../llm/provider.js";
 import { semanticInputBudget, splitTextByEstimatedTokens } from "../llm/semantic-input.js";
 
@@ -78,7 +78,7 @@ export class SemanticContextCompilerAgent extends BaseAgent {
       if (!content) throw new Error("Semantic context recompilation returned empty output.");
     }
     if (estimateTextTokens(content) > input.maxTokens) {
-      throw new Error(`Semantically recompiled context still exceeds its budget: ${estimateTextTokens(content)}/${input.maxTokens} tokens.`);
+      throw new SemanticSummaryOverflowError(`Semantically recompiled context still exceeds its budget: ${estimateTextTokens(content)}/${input.maxTokens} tokens.`);
     }
     return { content, sourceIds };
   }

@@ -244,10 +244,51 @@ describe("independent context byte budget", () => {
     expect(result.trace.finalBytes).toBe(Buffer.byteLength(result.markdown));
     expect(result.trace.finalBytes).toBeLessThanOrEqual(160);
   });
-  it("rejects protected overflow and oversized compaction results", async () => {
-    await expect(compileContext({recipe, request, sources: registry([canon]), budgetTokens: 1000, budgetBytes: 8})).rejects.toBeInstanceOf(ContextByteOverflowError);
-    await expect(compileContext({recipe, request, sources: registry([canon, history]), budgetTokens: 1000, budgetBytes: 160,
-      compiler: async () => ({content: history.content, sourceIds: ["history"]})})).rejects.toBeInstanceOf(ContextByteOverflowError);
+  it.each(["missing", "oversized"] as const)("degrades compressible history when the compiler is %s", async mode => {
+    const evidence = { ...history, pointer: "transcript.jsonl" };
+    const fact = { ...history, id: "fact", source: "recent", priority: 5, content: "The door is locked." };
+    const result = await compileContext({
+      recipe, request, sources: registry([evidence, fact, canon]), budgetTokens: 100, budgetBytes: 160,
+      compiler: mode === "missing" ? undefined : async () => ({ content: history.content, sourceIds: ["history"] }),
+    });
+    expect(result.fragments.slice(0, 2)).toEqual([canon, fact]);
+    expect(result.markdown).toContain(evidence.pointer);
+    expect(result.markdown).not.toContain(history.content);
+    expect(result.markdown).not.toContain("\uFFFD");
+    expect(result.trace).toMatchObject({ fallbackReason: mode === "missing" ? "no-compiler" : "summary-over-budget",
+      reducedSources: [{ id: "history", pointer: "transcript.jsonl" }], finalBytes: Buffer.byteLength(result.markdown), finalTokens: estimateTextTokens(result.markdown) });
+    expect(result.trace.finalBytes).toBeLessThanOrEqual(160);
+    expect(result.trace.finalTokens).toBeLessThanOrEqual(100);
+  });
+  it("counts separators on the token-only boundary and labels inline excerpts", async () => {
+    const item = { ...canon, source: "a", content: "abc" }; // Eight ASCII characters rendered.
+    const input = { recipe, request, sources: registry([item, { ...item, id: "other" }]), budgetTokens: 4 };
+    await expect(compileContext(input)).rejects.toBeInstanceOf(ProtectedContextOverflowError);
+    const long = { ...history, content: "Earlier fact. ".repeat(400) };
+    const result = await compileContext({ ...input, sources: registry([canon, long]), budgetTokens: 30 });
+    expect(result.markdown).toContain("[Partial source]\nEarlier fact.");
+    expect(result.trace.finalTokens).toBe(estimateTextTokens(result.markdown));
+    expect(result.trace.finalTokens).toBeLessThanOrEqual(30);
+  });
+  it("keeps an exact-fit protected frame and rejects a smaller budget", async () => {
+    const bytes = Buffer.byteLength("## canon\n" + canon.content);
+    const input = { recipe, request, sources: registry([canon, history]), budgetTokens: 100 };
+    expect((await compileContext({ ...input, budgetBytes: bytes })).fragments).toEqual([canon]);
+    const minimal = await compileContext({ ...input, budgetBytes: bytes + 5,
+      compiler: async () => { throw new Error("No space for the summary heading"); } });
+    expect(minimal.trace.fallbackReason).toBe("no-room");
+    expect(minimal.fragments).toEqual([canon]);
+    await expect(compileContext({ ...input, budgetBytes: bytes - 1 })).rejects.toBeInstanceOf(ContextByteOverflowError);
+  });
+  it("propagates permissions and cancellation during semantic compilation", async () => {
+    const controller = new AbortController();
+    const error = new Error("permission denied");
+    const input = { recipe, request: { ...request, signal: controller.signal }, sources: registry([canon, history]), budgetTokens: 100, budgetBytes: 160 };
+    await expect(compileContext({ ...input, compiler: async () => { throw error; } })).rejects.toBe(error);
+    await expect(compileContext({ ...input, compiler: async () => {
+      controller.abort(error);
+      return { content: history.content, sourceIds: ["history"] };
+    } })).rejects.toBe(error);
   });
   it("enforces the independent byte limit on actual agent message frames", async () => {
     const transform = createHarnessContextTransform({ projectRoot: "/tmp", work: null, profile, budgetTokens: 1000, budgetBytes: 128 });
