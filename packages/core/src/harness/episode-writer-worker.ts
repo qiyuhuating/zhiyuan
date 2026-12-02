@@ -54,6 +54,7 @@ port.on("message",(request:EpisodeWriteRequest)=>{
   }
   const started=performance.now();
   let error:string|undefined;
+  let timing:Timing|undefined;
   let episode:EpisodeRecord|undefined,receipts:Record<number,EpisodeRecord>|undefined;
   try{
     if("recover" in request){
@@ -85,9 +86,9 @@ port.on("message",(request:EpisodeWriteRequest)=>{
       const links=fragments?.length?JSON.stringify(fragments.map(fragment=>fragment.id)):undefined;
       return {row:values,lifecycle,fragments,links};
     });
-    const encodedAt=timingEnabled?performance.now():0;
+    const encodedAt=performance.now();
     db!.exec("BEGIN IMMEDIATE");
-    const lockedAt=timingEnabled?performance.now():0;
+    const lockedAt=performance.now();
     if(!statements)ensureEpisodeSchema(db!);
     const prepared=statements??prepareStatements(db!);
     const {insert,putFragment,markEncoded,linkFragments,startEpisode,finishEpisode,readBinding,bindEpisode,readEpisode}=prepared;
@@ -142,9 +143,10 @@ port.on("message",(request:EpisodeWriteRequest)=>{
         if(links!==undefined)linkFragments.run(row[6],inserted.seq,links);
       }
     }
-    const appliedAt=timingEnabled?performance.now():0;
+    const appliedAt=performance.now();
     db!.exec("COMMIT");
-    if(timingEnabled&&timings.length<4096)timings.push({encode:encodedAt-started,begin:lockedAt-encodedAt,apply:appliedAt-lockedAt,commit:performance.now()-appliedAt,rows:rows.length});
+    timing={encode:encodedAt-started,begin:lockedAt-encodedAt,apply:appliedAt-lockedAt,commit:performance.now()-appliedAt,rows:rows.length};
+    if(timingEnabled&&timings.length<4096)timings.push(timing);
     statements=prepared;
     audit.acknowledge(candidates);
     for(const [entry,id] of wireAddresses)entry.fragmentId=id;
@@ -154,6 +156,6 @@ port.on("message",(request:EpisodeWriteRequest)=>{
     error=cause instanceof Error?cause.message:String(cause);
     receipts=undefined;
   }
-  const response:EpisodeWriteResponse={elapsedMs:performance.now()-started,...(error!==undefined?{error}:receipts?{receipts}:{})};
+  const response:EpisodeWriteResponse={elapsedMs:performance.now()-started,timing,...(error!==undefined?{error}:receipts?{receipts}:{})};
   port.postMessage(response);
 });

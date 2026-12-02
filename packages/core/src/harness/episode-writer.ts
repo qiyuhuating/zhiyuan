@@ -13,9 +13,9 @@ type RecoveryRequest={recover:{completedAt:string;reason:string}};
 type ControlRequest={readEpisode:string}|RecoveryRequest;
 type WriteResult=EpisodeRecord|number|undefined;
 type WireCandidates=AuditWireSnapshot["candidates"];
-type WriteJob={rows:WriteRow[];control?:ControlRequest;candidates:WireCandidates;bytes:number;resolve:(result:WriteResult)=>void;reject:(error:Error)=>void};
+type WriteJob={rows:WriteRow[];rowCount:number;control?:ControlRequest;candidates:WireCandidates;bytes:number;resolve:(result:WriteResult)=>void;reject:(error:Error)=>void};
 export type EpisodeWriteRequest={rows:WriteRow[]}|ControlRequest|{close:true};
-export type EpisodeWriteResponse={elapsedMs:number;error?:string;episode?:EpisodeRecord;recovered?:number;receipts?:Record<number,EpisodeRecord>};
+export type EpisodeWriteResponse={elapsedMs:number;timing?:{encode:number;begin:number;apply:number;commit:number;rows:number};error?:string;episode?:EpisodeRecord;recovered?:number;receipts?:Record<number,EpisodeRecord>};
 
 const MAX_BYTES=64*1024*1024;
 const MAX_GROUPS=256;
@@ -74,6 +74,7 @@ export class EpisodeWriter {
   private active:WriteJob[]=[];
   private bytes=0;
   private window=8;
+  private commitMs=0;
   private scheduled=false;
   private closed=false;
   private failure?:Error;
@@ -125,7 +126,7 @@ export class EpisodeWriter {
       return reject(Object.assign(new Error("Episode persistence queue is full."),{code:"EPISODE_WRITE_BACKPRESSURE"}));
     return new Promise<WriteResult>((resolve,reject)=>{
       this.bytes+=bytes;
-      this.queued.push({rows,control,candidates,bytes,resolve,reject});
+      this.queued.push({rows,rowCount:rows.length,control,candidates,bytes,resolve,reject});
       this.schedule();
     });
   }
@@ -144,9 +145,20 @@ export class EpisodeWriter {
       if(this.worker!==worker)return;
       const completed=this.active;
       this.active=[];
-      if(!completed[0]?.control){
-        if(response.elapsedMs>12)this.window=Math.max(1,this.window>>1);
-        else if(response.elapsedMs<4)this.window=Math.min(128,this.window+8);
+      // COMMIT is largely a fixed durability cost. Neither a slow fsync nor
+      // contention acquiring BEGIN is evidence that a larger batch is expensive.
+      const timing=response.timing;
+      if(timing&&timing.rows>0&&response.error===undefined){
+        const work=timing.encode+timing.apply;
+        this.commitMs=this.commitMs?0.75*this.commitMs+0.25*timing.commit:timing.commit;
+        // Bound the observed variable cost of a batch. A singleton is not
+        // representative of per-row cost because transaction work has fixed overhead.
+        const budget=Math.min(8,Math.max(4,this.commitMs*2));
+        if(timing.rows>1&&work>budget){
+          this.window=Math.max(1,Math.min(this.window,Math.floor(timing.rows*budget/work)));
+        }else if(work<budget/2){
+          this.window=Math.min(128,this.window+8);
+        }
       }
       let offset=0;
       for(const job of completed){
@@ -154,9 +166,9 @@ export class EpisodeWriter {
         this.wire.settle(job.candidates,response.error===undefined);
         if(response.error!==undefined)job.reject(new Error(response.error));
         else job.resolve(job.control?("recover" in job.control?response.recovered:response.episode):response.receipts?.[offset]);
-        offset+=job.rows.length;
+        offset+=job.rowCount;
       }
-      if(this.queued.length)this.pump();else worker.unref();
+      if(this.queued.length)this.schedule();else worker.unref();
     });
     const fail=(error:Error)=>{if(this.worker===worker)this.fail(error);};
     worker.on("error",fail);
@@ -189,6 +201,9 @@ export class EpisodeWriter {
         }
       }
       worker.postMessage(request, transfer);
+      // The worker now owns the payload; retain only receipt metadata and
+      // uncommitted dictionary candidates on the main thread.
+      for(const job of this.active)job.rows=[];
     }catch(error){this.fail(error instanceof Error?error:new Error(String(error)));}
   }
 
