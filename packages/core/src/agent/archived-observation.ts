@@ -9,9 +9,15 @@ function digest(value:unknown): value is string {
   return typeof value==="string" && /^[a-f0-9]{64}$/.test(value);
 }
 
-function excerpt(text:string):string {
-  let end=0,count=0;
-  for(const scalar of text){if(count++===512)break;end+=scalar.length;}
+export function archiveExcerpt(text:string):string {
+  let end=0;
+  for(let count=0;count<512&&end<text.length;count++,end++){
+    const first=text.charCodeAt(end);
+    if(first>=0xd800&&first<=0xdbff){
+      const next=text.charCodeAt(end+1);
+      if(next>=0xdc00&&next<=0xdfff)end++;
+    }
+  }
   return text.slice(0,end);
 }
 
@@ -39,13 +45,13 @@ export function compactArchivedText(raw: Record<string,unknown>, text: string): 
     && value.archivedResult.id===reference.id && typeof value.preview==="string"){
     // Preserve the existing canonical historical representation.
     return JSON.stringify({status:value.status,archivedResult:{id:reference.id,bytes:reference.bytes,contentHash:reference.contentHash},facts:value.facts,
-      excerpt:excerpt(value.preview),note:"Historical excerpt only. Recover exact original evidence with read_archived_tool_result from offset 0; do not infer a complete read."});
+      excerpt:archiveExcerpt(value.preview),note:"Historical excerpt only. Recover exact original evidence with read_archived_tool_result from offset 0; do not infer a complete read."});
   }
   if(raw.toolName==="read_archived_tool_result" && object(page) && digest(page.id)
     && digest(page.contentHash) && typeof page.offset==="number" && Number.isSafeInteger(page.offset)
     && page.offset>=0 && typeof value.text==="string"){
     return JSON.stringify({archivedPage:{id:page.id,offset:page.offset,contentHash:page.contentHash},bytes:value.bytes,
-      excerpt:excerpt(value.text),note:"Archived page excerpt only. Call read_archived_tool_result with the same id and offset to recover the exact page before relying on its omitted contents."});
+      excerpt:archiveExcerpt(value.text),note:"Archived page excerpt only. Call read_archived_tool_result with the same id and offset to recover the exact page before relying on its omitted contents."});
   }
   return text;
 }
