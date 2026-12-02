@@ -230,7 +230,7 @@
     "prepack": "npm run build && node ../../scripts/prepare-package-for-publish.mjs",
     "postpack": "node ../../scripts/restore-package-json.mjs",
     "prepublishOnly": "node ../../scripts/verify-no-workspace-protocol.mjs .",
-    "build": "node ../../scripts/clean-package-dist.mjs && tsc",
+    "build": "node ../../scripts/clean-package-dist.mjs && tsc && node --experimental-import-meta-resolve ../../scripts/vendor-pi.mjs",
     "dev": "tsc --watch",
     "test": "vitest run",
     "test:flows": "vitest run src/__tests__/*.flow.test.ts",
@@ -238,19 +238,30 @@
     "build:native-text": "node ../../scripts/build-native-text-scan.mjs"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "0.129.0",
+    "@aws-sdk/client-bedrock-runtime": "3.1127.0",
+    "@aws-sdk/credential-provider-node": "3.972.82",
+    "@earendil-works/pi-schema": "1.7.0",
+    "@earendil-works/pi-telemetry": "1.7.0",
+    "@google/genai": "3.6.1",
     "@sinclair/typebox": "^0.34.49",
+    "@smithy/node-http-handler": "4.12.1",
     "dotenv": "^16.4.0",
     "epub-gen-memory": "^1.0.10",
     "fast-xml-parser": "5.5.8",
-    "jszip": "3.10.1",
+    "http-proxy-agent": "9.1.0",
+    "https-proxy-agent": "9.1.0",
     "js-yaml": "^4.1.1",
+    "jszip": "3.10.1",
+    "openai": "7.59.0",
+    "partial-json": "0.1.7",
     "undici": "6.21.3",
     "unpdf": "^1.6.2",
-    "zod": "^3.25.76",
-    "@earendil-works/pi-agent-core": "1.7.0",
-    "@earendil-works/pi-ai": "1.7.0"
+    "zod": "^3.25.76"
   },
   "devDependencies": {
+    "@earendil-works/pi-agent-core": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
     "@types/js-yaml": "^4.0.9",
     "typescript": "^5.8.0",
     "vitest": "^3.0.0"
