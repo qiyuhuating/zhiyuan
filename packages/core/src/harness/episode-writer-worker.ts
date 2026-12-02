@@ -46,6 +46,9 @@ function close():void{
 }
 
 port.on("message",(request:EpisodeWriteRequest)=>{
+  if("resetAudit" in request){
+    wireDecoder.clear();audit.clear();return;
+  }
   if("close" in request){
     const flag=new Int32Array(shutdown);
     try{close();Atomics.store(flag,0,1);}

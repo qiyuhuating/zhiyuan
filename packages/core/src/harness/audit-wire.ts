@@ -104,6 +104,11 @@ export class AuditWireEncoder {
     }
   }
 
+  /** Called only after every admitted snapshot has settled. */
+  clear():void{
+    this.committed.clear();this.nextId=0;this.bytes=0;this.entries=0;
+  }
+
   settle(candidates:readonly Entry[],committed:boolean):void{
     for(const entry of candidates){
       if(committed){
@@ -149,6 +154,8 @@ export class AuditWireDecoder {
     if(resolved.message)throw new Error("Expected string audit reference");
     return resolved.entry.value;
   }
+
+  clear():void{this.committed.clear();}
 
   acknowledge(pending:Map<number,AuditWireValue>):void{
     for(const [id,value] of pending)this.committed.set(id,value);

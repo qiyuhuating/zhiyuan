@@ -8,9 +8,23 @@ const UNSUPPORTED=Symbol("non-plain message");
 /** Mutable producer graphs keep isolated snapshots. Fresh host-owned graphs can
  * instead transfer ownership and be frozen in place after successful validation. */
 export class AuditMessageProjection {
-  private readonly snapshots=new WeakMap<object,{snapshot:object;bytes:number}>();
+  private snapshots=new WeakMap<object,{snapshot:object;bytes:number}>();
   private bytes=0;
   private entries=0;
+
+  /** At the completed-turn boundary, retain only projections whose sources
+   * remain in the Agent window. No strong references or GC callbacks are needed. */
+  retain(messages:readonly object[]):void{
+    if(!this.entries)return;
+    const next=new WeakMap<object,{snapshot:object;bytes:number}>();
+    let bytes=0,entries=0;
+    for(const source of messages){
+      const previous=this.snapshots.get(source);
+      if(!previous||next.has(source))continue;
+      next.set(source,previous);bytes+=previous.bytes;entries++;
+    }
+    this.snapshots=next;this.bytes=bytes;this.entries=entries;
+  }
 
   invalidate(message:object):void{
     const previous=this.snapshots.get(message);
