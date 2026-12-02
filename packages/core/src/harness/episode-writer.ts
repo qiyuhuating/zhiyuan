@@ -13,8 +13,8 @@ type RecoveryRequest={recover:{completedAt:string;reason:string}};
 type ControlRequest={readEpisode:string}|RecoveryRequest;
 type WriteResult=EpisodeRecord|number|undefined;
 type WireCandidates=AuditWireSnapshot["candidates"];
-type WriteJob={rows:WriteRow[];rowCount:number;control?:ControlRequest;candidates:WireCandidates;bytes:number;resolve:(result:WriteResult)=>void;reject:(error:Error)=>void};
-export type EpisodeWriteRequest={rows:WriteRow[]}|ControlRequest|{close:true};
+type WriteJob={rows:WriteRow[];rowCount:number;terminal:boolean;control?:ControlRequest;candidates:WireCandidates;bytes:number;resolve:(result:WriteResult)=>void;reject:(error:Error)=>void};
+export type EpisodeWriteRequest={rows:WriteRow[]}|ControlRequest|{resetAudit:true}|{close:true};
 export type EpisodeWriteResponse={elapsedMs:number;timing?:{encode:number;begin:number;apply:number;commit:number;rows:number};error?:string;episode?:EpisodeRecord;recovered?:number;receipts?:Record<number,EpisodeRecord>};
 
 const MAX_BYTES=64*1024*1024;
@@ -75,6 +75,7 @@ export class EpisodeWriter {
   private bytes=0;
   private window=8;
   private commitMs=0;
+  private resetAuditWhenIdle=false;
   private scheduled=false;
   private closed=false;
   private failure?:Error;
@@ -126,7 +127,7 @@ export class EpisodeWriter {
       return reject(Object.assign(new Error("Episode persistence queue is full."),{code:"EPISODE_WRITE_BACKPRESSURE"}));
     return new Promise<WriteResult>((resolve,reject)=>{
       this.bytes+=bytes;
-      this.queued.push({rows,rowCount:rows.length,control,candidates,bytes,resolve,reject});
+      this.queued.push({rows,rowCount:rows.length,terminal:rows.some(row=>row.lifecycle!==undefined&&"finish" in row.lifecycle),control,candidates,bytes,resolve,reject});
       this.schedule();
     });
   }
@@ -168,7 +169,19 @@ export class EpisodeWriter {
         else job.resolve(job.control?("recover" in job.control?response.recovered:response.episode):response.receipts?.[offset]);
         offset+=job.rowCount;
       }
-      if(this.queued.length)this.schedule();else worker.unref();
+      if(response.error===undefined&&completed.some(job=>job.terminal))this.resetAuditWhenIdle=true;
+      if(this.queued.length)this.schedule();
+      else {
+        // No admitted snapshot can reference the previous dictionary epoch.
+        // FIFO Worker messages order this reset before any future write.
+        if(this.resetAuditWhenIdle){
+          this.resetAuditWhenIdle=false;
+          this.wire.clear();
+          try{worker.postMessage({resetAudit:true} satisfies EpisodeWriteRequest);}
+          catch(error){this.fail(error instanceof Error?error:new Error(String(error)));}
+        }
+        worker.unref();
+      }
     });
     const fail=(error:Error)=>{if(this.worker===worker)this.fail(error);};
     worker.on("error",fail);
@@ -210,7 +223,7 @@ export class EpisodeWriter {
   private fail(error:Error):void{
     this.failure=error;
     for(const job of [...this.active,...this.queued]){this.wire.settle(job.candidates,false);job.reject(error);}
-    this.active=[];this.queued=[];this.bytes=0;
+    this.active=[];this.queued=[];this.bytes=0;this.wire.clear();
     const worker=this.worker;this.worker=undefined;
     if(worker)void worker.terminate();
   }

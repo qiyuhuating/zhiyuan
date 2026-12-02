@@ -226,14 +226,14 @@ export async function createCachedAgent(resolved:ResolvedAgentSession):Promise<C
       immutableCompletedMessages: true,
       trackExecutionEvents: true,
       compactActiveArchives: canReadArchives,
-      retireArchivedObservation: (message,replacement) => {
-        if (config.historyScope !== "window" || !persistedObservations.has(message)
+      retireArchivedObservation: config.historyScope === "window" ? (message,replacement) => {
+        if (!persistedObservations.has(message)
           || message.role !== "toolResult" || replacement.role !== "toolResult") return false;
         auditProjection.invalidate(message);
         message.content = replacement.content;
         message.details = replacement.details;
         return true;
-      },
+      } : undefined,
       projectCompletedHistory: (messages) => adaptRestoredAgentMessagesForModel(messages, model, canReadArchives),
       checkpoint: checkpointStore,
       semanticCompiler: async (request) => ({
@@ -312,6 +312,7 @@ export async function createCachedAgent(resolved:ResolvedAgentSession):Promise<C
     artifactDeliveries: new TurnArtifactDeliveries(),
     agent,
     historyWindow,
+    auditProjection,
     recoveryIndex: restored?.index,
     recoveryIdentity,
     canReadArchives,

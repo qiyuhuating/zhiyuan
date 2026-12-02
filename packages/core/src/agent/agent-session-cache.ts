@@ -1,4 +1,4 @@
-import { certifiedAuditMessage } from "../harness/audit-message-projection.js";
+import { certifiedAuditMessage, type AuditMessageProjection } from "../harness/audit-message-projection.js";
 import { TurnArtifactDeliveries, type TurnCompletion } from "./turn-completion.js";
 import { Agent, type AgentMessage } from "@earendil-works/pi-agent-core";
 import { type HarnessContextWindow } from "../harness/agent-context.js";
@@ -22,6 +22,7 @@ export interface CachedAgent {
   completedPlayScene?: string;
   agent: Agent;
   historyWindow: HarnessContextWindow;
+  auditProjection: AuditMessageProjection;
   recoveryIndex?: RecoveryIndex;
   recoveryIndexDisabled?: boolean;
   recoveryIdentity: string;
@@ -174,6 +175,7 @@ export async function runInAgentSessionQueue<T>(
     const entry = agentCache.get(key);
     if (entry) {
       try {
+        entry.auditProjection.retain(entry.agent.state.messages);
         entry.historyBytes = retainedHistoryBytes(entry.agent.state.messages);
       } catch {
         entry.historyBytes = Infinity;

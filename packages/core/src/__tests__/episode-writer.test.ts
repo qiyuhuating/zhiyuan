@@ -180,3 +180,37 @@ it("adopts exclusively owned graphs without copying or partially freezing unsupp
   expect(projection.adopt(unsupported)).toBe(unsupported);
   expect(Object.isFrozen(unsupported.child)).toBe(false);
 });
+
+it("reclaims projection admission when the live context moves forward",()=>{
+  const projection=new AuditMessageProjection();
+  const retained={role:"user",content:"retained"};
+  const snapshot=projection.project(retained);
+  for(let i=0;i<255;i++)projection.project({role:"user",content:String(i)});
+  const next={role:"user",content:"next"};
+  expect(projection.project(next)).toBe(next);
+  projection.retain([retained,next]);
+  expect(projection.project(retained)).toBe(snapshot);
+  expect(projection.project(next)).not.toBe(next);
+});
+
+it("renews the shared audit dictionary after a durable idle episode boundary",async()=>{
+  const root=await mkdtemp(join(tmpdir(),"episode-wire-epoch-"));
+  const store=CreativeEpisodeStore.forAsyncWrites(join(root,"episodes.db"));
+  const start=(id:string)=>store.startAsync({version:2,id,workId:null,profileId:"workspace-default",status:"running",startedAt:new Date().toISOString(),completedAt:null},{});
+  const first="first".repeat(2000),second="second".repeat(2000);
+  const event=(episodeId:string,text:string)=>({episodeId,workId:null,type:"model-call-started",payload:{context:{messages:[{role:"user",content:text}]}}});
+  try{
+    await start("first");
+    await store.appendAsync(event("first",first));
+    await start("second");
+    // Other sessions may have admitted references before the terminal write settles.
+    await Promise.all([
+      store.finishWithEventAsync("first","completed"),
+      store.appendAsync(event("second",second)),
+    ]);
+    await store.appendAsync(event("second",first));
+    await store.finishWithEventAsync("second","completed");
+    expect(store.listEvents("first","model-call-started").map(x=>x.payload)).toEqual([event("first",first).payload]);
+    expect(store.listEvents("second","model-call-started").map(x=>x.payload)).toEqual([event("second",second).payload,event("second",first).payload]);
+  }finally{await store.closeAsync();await rm(root,{recursive:true,force:true});}
+});

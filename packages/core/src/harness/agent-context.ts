@@ -99,6 +99,7 @@ export function createHarnessContextTransform(input: {
   const metrics = new MessageMetrics(input.immutableCompletedMessages === true);
   const archiveProjections = new WeakMap<AgentMessage,AgentMessage>();
   const projectArchive = (message:AgentMessage):AgentMessage => {
+    if(message.role!=="toolResult")return message;
     if(!input.immutableCompletedMessages)return compactArchivedObservation(message);
     const previous=archiveProjections.get(message);
     if(previous)return previous;
@@ -133,28 +134,29 @@ export function createHarnessContextTransform(input: {
   const summaryFrame = (summary: string): UserMessage => ({role:"user",content:`<conversation_summary>\n${escapeNoteMarkup(summary)}\n</conversation_summary>`,timestamp:Date.now()});
   const transform = async (messages: AgentMessage[], signal?: AbortSignal): Promise<AgentMessage[]> => {
     const lastUserIndex = findLastUserIndex(messages);
-    const sourceHistory = lastUserIndex > 0 ? messages.slice(0, lastUserIndex) : [];
-    if (!input.immutableCompletedMessages || !projection || projection.source.length !== sourceHistory.length || sourceHistory.some((message,index)=>message!==projection!.source[index])) {
-      projection = {source:sourceHistory,messages:input.projectCompletedHistory?.(sourceHistory) ?? sourceHistory};
+    const historyLength=Math.max(0,lastUserIndex);
+    if (!input.immutableCompletedMessages || !projection || projection.source.length !== historyLength || projection.source.some((message,index)=>message!==messages[index])) {
+      const source=messages.slice(0,historyLength);
+      projection = {source,messages:input.projectCompletedHistory?.(source) ?? source};
     }
+    const sourceHistory=projection.source;
     const completedHistory = projection.messages;
     const originalTail = lastUserIndex >= 0 ? messages.slice(lastUserIndex) : messages;
     // Pi owns several arrays of the same completed message objects during a
     // run. Release older archived read payloads through their shared object,
     // not by mutating/splicing any Pi-owned message array.
     let latestAssistant=-1;
-    for(let i=originalTail.length-1;i>=0;i--)if(originalTail[i]?.role==="assistant"){latestAssistant=i;break;}
-    if(input.compactActiveArchives&&input.retireArchivedObservation&&latestAssistant>0){
-      for(let i=0;i<latestAssistant;i++){
-        const message=originalTail[i]!;
-        const replacement=projectArchive(message);
-        if(replacement!==message&&input.retireArchivedObservation(message,replacement)) {
-          metrics.invalidate(message);
-          archiveProjections.set(message,message);
-        }
+    if(input.compactActiveArchives&&input.retireArchivedObservation)
+      for(let i=originalTail.length-1;i>=0;i--)if(originalTail[i]?.role==="assistant"){latestAssistant=i;break;}
+    const referenceTail = input.compactActiveArchives ? originalTail.map((message,index)=>{
+      const replacement=projectArchive(message);
+      if(index<latestAssistant&&replacement!==message&&input.retireArchivedObservation?.(message,replacement)){
+        metrics.invalidate(message);
+        archiveProjections.set(message,message);
+        return message;
       }
-    }
-    const referenceTail = input.compactActiveArchives ? originalTail.map(projectArchive) : originalTail;
+      return replacement;
+    }) : originalTail;
     const currentUser = lastUserIndex >= 0 ? referenceTail[0] : undefined;
     const activeRecords = currentUser ? referenceTail.slice(1) : [];
     const userDigest = currentUser ? metrics.userDigest(currentUser) : "";
