@@ -55,8 +55,12 @@ async function rewrite(directory) {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) { await rewrite(path); continue; }
     if (!entry.name.endsWith(".js") && !entry.name.endsWith(".d.ts")) continue;
-    const source = await readFile(path, "utf8");
-    if (!source.includes("@earendil-works/pi-")) continue;
+    const original = await readFile(path, "utf8");
+    const source = path.startsWith(vendor + (process.platform === "win32" ? "\\" : "/")) ? original.replaceAll("\r\n", "\n") : original;
+    if (!source.includes("@earendil-works/pi-")) {
+      if (source !== original) await writeFile(path, source);
+      continue;
+    }
     const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
     const edits = [];
     function visit(node) {
@@ -76,7 +80,10 @@ async function rewrite(directory) {
       ts.forEachChild(node, visit);
     }
     visit(ast);
-    if (!edits.length) continue;
+    if (!edits.length) {
+      if (source !== original) await writeFile(path, source);
+      continue;
+    }
     let result = source;
     for (const [start, end, replacement] of edits.reverse()) result = result.slice(0, start) + replacement + result.slice(end);
     await writeFile(path, result);

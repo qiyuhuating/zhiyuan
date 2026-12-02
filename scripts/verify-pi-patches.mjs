@@ -16,6 +16,12 @@ const patches = Object.entries(manifest.pnpm.patchedDependencies)
 
 if (patches.length === 0) throw new Error("No pinned Pi patches found");
 
+// Two Windows-generated patch indices describe mixed-EOL postimages.
+// Pin their exact LF-normalized Git blobs; all other postimages already use LF.
+const canonicalPostimages = new Map([
+  ["300f1d4141f1631bdbf2cec1ad1972327d428f0c", "04e40dd949946ec4d93b59fb052d064baaa66ff9"],
+  ["d2c5d775c5ea1f7a31915766b0e8c3a29c7c4615", "cb07474c993948e87ea34f099aa9088ec5bb16dc"],
+]);
 let checked = 0;
 for (const [key, patchPath] of patches) {
   const separator = key.lastIndexOf("@");
@@ -38,13 +44,14 @@ for (const [key, patchPath] of patches) {
     if (before !== after || expected.length !== 40) {
       throw new Error(`Expected full Git postimage for ${name}/${after}`);
     }
-    const data = await readFile(join(packageRoot, after));
+    const data = Buffer.from((await readFile(join(packageRoot, after), "utf8")).replaceAll("\r\n", "\n"));
     const actual = createHash("sha1")
       .update(`blob ${data.length}\0`)
       .update(data)
       .digest("hex");
-    if (actual !== expected) {
-      throw new Error(`Pi patch mismatch: ${name}/${after}\nexpected ${expected}\nactual   ${actual}`);
+    const canonical = canonicalPostimages.get(expected) ?? expected;
+    if (actual !== canonical) {
+      throw new Error(`Pi patch mismatch: ${name}/${after}\nexpected ${canonical}\nactual   ${actual}`);
     }
     checked++;
     console.log(`OK ${name}@${version}/${after}`);
