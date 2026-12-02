@@ -538,14 +538,18 @@ export function __resetFixedTemperatureWarnings(): void {
   warnedFixedTemperatureModels.clear();
 }
 
-export function estimateTextTokens(text: string): number {
+export function estimatedTokenUnits(text: string): number {
   if (!text) return 0;
   let cjk = 0;
   const runs = /[\u3400-\u9fff]+/g;
   let match: RegExpExecArray | null;
   while ((match = runs.exec(text)) !== null) cjk += match[0].length;
   const nonCjk = text.length - cjk;
-  return Math.ceil(cjk + nonCjk / 4);
+  return 4 * cjk + nonCjk;
+}
+
+export function estimateTextTokens(text: string): number {
+  return Math.ceil(estimatedTokenUnits(text) / 4);
 }
 
 function estimateJsonTokens(value: unknown): number {

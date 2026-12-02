@@ -1,7 +1,10 @@
 import {mkdtemp,rm,mkdir,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {expect,it} from 'vitest';
+import {expect,it,vi} from 'vitest';
+import {SemanticContextCompilerAgent} from '../agents/semantic-context-compiler.js';
+import {withExecutionEvidence} from '../harness/execution-evidence.js';
+import {estimateTextTokens} from '../llm/provider.js';
 import {createPlayStartTool} from '../agent/agent-tools.js';
 import {PlayStore} from '../play/play-store.js';
 import {PlayRunner} from '../play/play-runner.js';
@@ -46,4 +49,44 @@ it('persists the requested world language over the project default and uses it o
     expect(after).toMatchObject({title:before.title,profileId:before.profileId,language:before.language,createdAt:before.createdAt,metadata:before.metadata,lineage:before.lineage});
     expect(after.artifacts.find(artifact=>artifact.id===before.artifacts[0].id)).toEqual(before.artifacts[0]);
   }finally{await rm(root,{recursive:true,force:true});}
+});
+
+it("completes a Play turn when semantic reduction still exceeds the context budget", async () => {
+  const root = await mkdtemp(join(tmpdir(), "zhiyuan-play-context-"));
+  const store = new PlayStore(root);
+  const history = "An earlier observation. ".repeat(1000);
+  const model = vi.spyOn(SemanticContextCompilerAgent.prototype as unknown as {
+    chat(): Promise<{ content: string }>;
+  }, "chat").mockResolvedValue({ content: history });
+  try {
+    await store.createWorld({ id: "archive", title: "Archive", language: "en", mode: "open",
+      premise: "A quiet archive.", worldContract: "Keep the vault sealed.", visualContract: "" });
+    await store.appendTranscriptTurn("archive", "main", { role: "assistant", content: history, timestamp: 1 });
+    const runner = new PlayRunner({ projectRoot: root, worldId: "archive", runId: "main", store,
+      ctx: {client: {defaults: {maxTokens: 1024}, _piModel: {contextWindow: 4096 + 1024 + 500}}} as never,
+      agents: { turn: { run: async input => {
+        expect(input.context).toContain("Keep the vault sealed.");
+        expect(input.context).toContain("transcript.jsonl");
+        expect(input.context).not.toContain(history);
+        expect(estimateTextTokens(input.context)).toBeLessThanOrEqual(500);
+        return { action: {actionKind: "wait", intent: "Wait", manner: "", risk: "", ambiguity: "", secondaryActions: []},
+          mutation: PlayMutationSchema.parse({turn: 1, eventId: "evt-1", actionKind: "wait", summary: "Waiting.",
+            entities: {upsert: []}, edges: {upsert: [], expire: []}, stateSlots: {upsert: []},
+            evidence: {transitions: []}, blocked: false, blockedReason: "", notes: []}),
+          sceneText: "The vault stays sealed.", suggestedActions: [] };
+      } } } });
+    try {
+      const evidence = vi.fn();
+      await withExecutionEvidence(evidence, () => runner.step("Wait."));
+      expect(evidence).toHaveBeenCalledWith("context-compiled", expect.objectContaining({
+        trace: expect.objectContaining({fallbackReason: "summary-over-budget", reducedSources: [{ id: "play-history", pointer: "transcript.jsonl" }]}),
+      }));
+      expect(model.mock.calls.length).toBeGreaterThan(1);
+      expect((await store.loadCurrentState("archive", "main"))?.turn).toBe(1);
+      expect((await store.readTranscript("archive", "main"))[0]?.content).toBe(history);
+    } finally { runner.close(); }
+  } finally {
+    model.mockRestore();
+    await rm(root, {recursive: true, force: true});
+  }
 });
