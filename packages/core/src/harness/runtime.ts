@@ -17,7 +17,7 @@ import {
   type CapabilityAction,
   type CapabilityExecutionContext,
 } from "./capability-registry.js";
-import { CreativeEpisodeStore } from "./episode-store.js";
+import { CreativeEpisodeStore, EpisodePersistenceError } from "./episode-store.js";
 import { WorkProfileRegistry } from "./profile-registry.js";
 import type { GoalInputVersion } from "./goal-store.js";
 import { loadWorkManifest } from "./work-store.js";
@@ -56,7 +56,7 @@ export class CreativeHarnessRuntime {
     readonly episodes: CreativeEpisodeStore,
   ) {}
 
-  startEpisode(input: {
+  private prepareEpisode(input: {
     readonly profileId: string;
     readonly mode?: EpisodeMode;
     readonly work?: WorkManifest | null;
@@ -64,14 +64,13 @@ export class CreativeHarnessRuntime {
     readonly startedAt?: string;
     readonly authorRequest?: string;
     readonly baselineWork?: WorkManifest | null;
-  }): HarnessEpisodeHandle {
-    this.episodes.recoverInterruptedEpisodes();
+  }) {
     const profile = this.profiles.require(input.profileId);
     const work = input.work ?? null;
     if (work && work.profileId !== profile.id) {
       throw new Error(`Work "${work.id}" uses profile "${work.profileId}", not "${profile.id}"`);
     }
-    const episode = this.episodes.start({
+    const episode: CreativeEpisode = {
       version: HARNESS_VERSION,
       id: input.episodeId ?? `episode-${randomUUID()}`,
       workId: work?.id ?? null,
@@ -79,9 +78,22 @@ export class CreativeHarnessRuntime {
       status: "running",
       startedAt: input.startedAt ?? new Date().toISOString(),
       completedAt: null,
-    }, { profileId: profile.id, mode: input.mode ?? "chat", ...(input.authorRequest ? {authorRequest:input.authorRequest} : {}),
-      baseline: (input.baselineWork === undefined ? work : input.baselineWork)?.artifacts.map(a=>({artifactId:a.id,revisionId:a.currentRevisionId})) ?? null });
-    return { episode, profile, work, mode: input.mode ?? "chat", authorRequest: input.authorRequest, baselineWork: input.baselineWork === undefined ? work : input.baselineWork };
+    };
+    const payload = { profileId: profile.id, mode: input.mode ?? "chat", ...(input.authorRequest ? {authorRequest:input.authorRequest} : {}),
+      baseline: (input.baselineWork === undefined ? work : input.baselineWork)?.artifacts.map(a=>({artifactId:a.id,revisionId:a.currentRevisionId})) ?? null };
+    const handle: HarnessEpisodeHandle = { episode, profile, work, mode: input.mode ?? "chat", authorRequest: input.authorRequest, baselineWork: input.baselineWork === undefined ? work : input.baselineWork };
+    return {handle,payload};
+  }
+
+  startEpisode(input: Parameters<CreativeHarnessRuntime["prepareEpisode"]>[0]): HarnessEpisodeHandle {
+    const {handle,payload}=this.prepareEpisode(input);
+    this.episodes.recoverInterruptedEpisodes();
+    return {...handle,episode:this.episodes.start(handle.episode,payload)};
+  }
+
+  async startEpisodeAsync(input: Parameters<CreativeHarnessRuntime["prepareEpisode"]>[0]): Promise<HarnessEpisodeHandle> {
+    const {handle,payload}=this.prepareEpisode(input);
+    return {...handle,episode:await this.episodes.startAsync(handle.episode,payload,true)};
   }
 
   async executeAction(input: {
@@ -100,7 +112,7 @@ export class CreativeHarnessRuntime {
       throw new Error(`Profile "${input.handle.profile.id}" cannot use capability "${capability.id}"`);
     }
     if (input.handle.mode === "plan" && action.risk !== "read") {
-      this.episodes.append({
+      await this.episodes.appendAsync({
         episodeId: input.handle.episode.id, workId: input.handle.episode.workId,
         type: "action-confirmation-required", capabilityId: capability.id, actionId: action.id,
         payload: { risk: action.risk, source: input.source, mode: "plan" },
@@ -108,7 +120,7 @@ export class CreativeHarnessRuntime {
       throw Object.assign(new Error("Plan mode permits read-only capabilities. Approve a plan and switch to execution before modifying a Work."), { code: "PLAN_MODE_READ_ONLY" });
     }
     if (!isActionAuthorized(input.handle.profile, action, input.source, input.confirmed === true)) {
-      this.episodes.append({
+      await this.episodes.appendAsync({
         episodeId: input.handle.episode.id,
         workId: input.handle.episode.workId,
         type: "action-confirmation-required",
@@ -119,13 +131,13 @@ export class CreativeHarnessRuntime {
       throw new ActionConfirmationRequiredError(capability.id, action.id, action.risk);
     }
     const actionExecutionId = `action-${randomUUID()}`;
-    let actionWorkId = this.episodes.requireEpisode(input.handle.episode.id).workId;
+    let actionWorkId = input.handle.episode.workId;
     try {
       const invoke = async () => {
         if (input.signal?.aborted) throw input.signal.reason;
         if (input.expectedInputs?.length) await assertGoalInputVersions(this.projectRoot, input.expectedInputs);
         input.signal?.throwIfAborted();
-        this.episodes.append({
+        const started = await this.episodes.appendActionAsync({
           episodeId: input.handle.episode.id,
           workId: input.handle.episode.workId,
           type: "action-started",
@@ -133,6 +145,8 @@ export class CreativeHarnessRuntime {
           actionId: action.id,
           payload: { actionExecutionId, risk: action.risk, source: input.source, parameters: input.parameters },
         });
+        actionWorkId=started.workId;
+        input.signal?.throwIfAborted();
         const context: CapabilityExecutionContext = {
           projectRoot: this.projectRoot,
           episodeId: input.handle.episode.id,
@@ -141,7 +155,7 @@ export class CreativeHarnessRuntime {
           signal: input.signal,
           onUpdate: input.onUpdate,
           appendEvent: async (event) => {
-            this.episodes.append(event);
+            await this.episodes.appendAsync(event);
           },
         };
         const appendEvidence=(type:string,payload:Record<string,unknown>)=>({episodeId:input.handle.episode.id,workId:actionWorkId,capabilityId:capability.id,actionId:action.id,type,payload:{...payload,actionExecutionId}});
@@ -152,11 +166,23 @@ export class CreativeHarnessRuntime {
           }
           this.episodes.append(appendEvidence(type,payload));
         };
+        const writeAsync=async(type:string,payload:Record<string,unknown>)=>{
+          if(type==="work-artifacts-synced"&&typeof payload.workId==="string"){
+            actionWorkId=payload.workId;
+            // Preserve the evidence Work even when the episode is already bound
+            // to another Work; only an unbound episode acquires a new binding.
+            await this.episodes.appendActionAsync(appendEvidence(type,payload),actionWorkId,true);
+          }else await this.episodes.appendAsync(appendEvidence(type,payload));
+        };
         return withExecutionEvidence(Object.assign(sink,{batch:(entries:readonly EvidenceEntry[])=>{
           // Work binding changes the sink's identity, so it is a separate boundary.
           if(entries.some(([type])=>type==="work-artifacts-synced")){
             for(const [type,payload] of entries)sink(type,payload);
           }else this.episodes.appendBatch(entries.map(([type,payload])=>appendEvidence(type,payload)));
+        },writeAsync,batchAsync:async(entries:readonly EvidenceEntry[])=>{
+          if(entries.some(([type])=>type==="work-artifacts-synced")){
+            for(const [type,payload] of entries)await writeAsync(type,payload);
+          }else await this.episodes.appendBatchAsync(entries.map(([type,payload])=>appendEvidence(type,payload)));
         }}), () => this.capabilities.invoke(
           capability.id,
           action.id,
@@ -178,16 +204,20 @@ export class CreativeHarnessRuntime {
         signal: input.signal??new AbortController().signal,
         run:execute,
       });
-      const episodeWorkId = bindCreatedWork(this.episodes, input.handle, result);
-      if (input.signal?.aborted) {
-        this.episodes.append({ episodeId: input.handle.episode.id, workId: episodeWorkId,
+      const workIds=new Set(result.artifacts.map(artifact=>artifact.workId));
+      const createdWorkId=workIds.size===1?[...workIds][0]:undefined;
+      // A returned goal action result is authoritative even if cancellation
+      // arrived during its final commit. Preserve its receipt before stopping verification.
+      if (input.signal?.aborted && input.handle.mode !== "goal") {
+        const retained=await this.episodes.appendActionAsync({ episodeId: input.handle.episode.id, workId: actionWorkId,
           type: "action-output-retained", capabilityId: capability.id, actionId: action.id,
-          payload: { actionExecutionId, result } });
+          payload: { actionExecutionId, result } },createdWorkId);
+        actionWorkId=retained.workId;
         input.signal.throwIfAborted();
       }
-      this.episodes.append({
+      await this.episodes.appendActionAsync({
         episodeId: input.handle.episode.id,
-        workId: episodeWorkId,
+        workId: actionWorkId,
         type: "action-completed",
         capabilityId: capability.id,
         actionId: action.id,
@@ -199,11 +229,14 @@ export class CreativeHarnessRuntime {
           artifactCount: result.artifacts.length,
           observationCount: result.observations.length,
         },
-      });
+      },createdWorkId);
       return result;
     } catch (error) {
+      // A missing/ambiguous durable receipt is not an ordinary action failure.
+      // Never manufacture a second terminal receipt for that execution.
+      if (error instanceof EpisodePersistenceError) throw error;
       const { message, ...failure } = actionFailureFacts(error);
-      this.episodes.append({
+      await this.episodes.appendAsync({
         episodeId: input.handle.episode.id,
         workId: actionWorkId,
         type: input.signal?.aborted ? "action-cancelled" : "action-failed",
@@ -222,18 +255,10 @@ export class CreativeHarnessRuntime {
   ): CreativeEpisode {
     return this.episodes.finishWithEvent(handle.episode.id,status,completedAt);
   }
-}
 
-function bindCreatedWork(
-  episodes: CreativeEpisodeStore,
-  handle: HarnessEpisodeHandle,
-  result: ActionResult,
-): string | null {
-  const current = episodes.requireEpisode(handle.episode.id);
-  if (current.workId) return current.workId;
-  const workIds = new Set(result.artifacts.map((artifact) => artifact.workId));
-  if (workIds.size !== 1) return null;
-  return episodes.bindWork(handle.episode.id, [...workIds][0]!).workId;
+  async finishEpisodeAsync(handle:HarnessEpisodeHandle,status:"completed"|"failed"|"cancelled",completedAt?:string):Promise<CreativeEpisode>{
+    return this.episodes.finishWithEventAsync(handle.episode.id,status,completedAt);
+  }
 }
 
 export function isActionAuthorized(

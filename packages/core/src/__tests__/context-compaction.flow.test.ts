@@ -169,10 +169,10 @@ describe("context assembly mini-flow", () => {
       role:"toolResult",toolCallId:"read",toolName:"workspace__read",isError:false,timestamp:3,
       content:[{type:"text",text:JSON.stringify({status:"success",archivedResult:reference,preview,facts:{kind:"file_read"}})}],
       details:{archivedResult:reference,displayText:preview,hostExecution:{risk:"read",status:"success",artifacts:[]}},
-    } as import("@mariozechner/pi-agent-core").AgentMessage;
+    } as import("@earendil-works/pi-agent-core").AgentMessage;
     const call={role:"assistant",timestamp:2,content:[{type:"toolCall",id:"read",name:"workspace__read",arguments:{path:"evidence.txt"}}]};
     const messages=[{role:"user",content:"Prior evidence. ".repeat(50),timestamp:0},
-      {role:"user",content:"Read evidence.txt",timestamp:1},call,observation] as import("@mariozechner/pi-agent-core").AgentMessage[];
+      {role:"user",content:"Read evidence.txt",timestamp:1},call,observation] as import("@earendil-works/pi-agent-core").AgentMessage[];
     let calls=0;
     const transform=createHarnessContextTransform({projectRoot:"/tmp",work:null,profile:createBuiltInWorkProfileRegistry().require("workspace-default"),
       budgetTokens:1800,compactActiveArchives:true,conversationCompactor:async()=>{calls++;return "Notes";}});
@@ -187,7 +187,7 @@ describe("context assembly mini-flow", () => {
     if(observation.role!=="toolResult")throw Error("Expected tool result");
     const failure={...observation,isError:true};
     expect(compactArchivedObservation(failure)).toBe(failure);
-    const mutation={...observation,details:{...observation.details,hostExecution:{risk:"write",status:"success",artifacts:[]}}};
+    const mutation={...observation,details:{...(observation.details as import("@earendil-works/pi-ai").JsonObject),hostExecution:{risk:"write",status:"success",artifacts:[]}}};
     expect(compactArchivedObservation(mutation)).toBe(mutation);
     const noArchive=createHarnessContextTransform({projectRoot:"/tmp",work:null,profile:createBuiltInWorkProfileRegistry().require("workspace-default"),budgetTokens:1800,
       conversationCompactor:async()=>{calls++;return "Notes";}});
@@ -244,10 +244,25 @@ describe("independent context byte budget", () => {
     expect(result.trace.finalBytes).toBe(Buffer.byteLength(result.markdown));
     expect(result.trace.finalBytes).toBeLessThanOrEqual(160);
   });
-  it("rejects protected overflow and oversized compaction results", async () => {
+  it("rejects protected overflow but degrades oversized optional compaction", async () => {
     await expect(compileContext({recipe, request, sources: registry([canon]), budgetTokens: 1000, budgetBytes: 8})).rejects.toBeInstanceOf(ContextByteOverflowError);
-    await expect(compileContext({recipe, request, sources: registry([canon, history]), budgetTokens: 1000, budgetBytes: 160,
-      compiler: async () => ({content: history.content, sourceIds: ["history"]})})).rejects.toBeInstanceOf(ContextByteOverflowError);
+    let attempts=0;
+    const result=await compileContext({recipe, request, sources: registry([canon, history]), budgetTokens: 1000, budgetBytes: 160,
+      compiler: async () => { attempts++; return {content: history.content, sourceIds: ["history"]}; }});
+    expect(attempts).toBe(2);
+    expect(result.fragments).toEqual([canon]);
+    expect(result.trace).toMatchObject({degradation:"selection",omittedSourceIds:["history"]});
+    const small:ContextFragment={id:"small",source:"reference",protection:"compressible",priority:0,content:"Useful detail."};
+    const selected=await compileContext({recipe,request,sources:registry([canon,history,small]),budgetTokens:1000,budgetBytes:160});
+    expect(selected.fragments).toEqual([canon,small]);
+    expect(selected.trace.omittedSourceIds).toEqual(["history"]);
+    expect(selected.trace.finalBytes).toBe(Buffer.byteLength(selected.markdown));
+    const rejected=await compileContext({recipe,request,sources:registry([canon,history,small]),budgetTokens:1000,budgetBytes:160,
+      compiler:async()=>{throw Object.assign(new Error("Oversized model result"),{code:"CONTEXT_OUTPUT_OVER_BUDGET"});}});
+    expect(rejected.fragments).toEqual([canon,small]);
+    expect(rejected.trace.omittedSourceIds).toEqual(["history"]);
+    await expect(compileContext({recipe,request,sources:registry([canon,history]),budgetTokens:1000,budgetBytes:160,
+      compiler:async()=>{throw new Error("Provider unavailable");}})).rejects.toThrow("Provider unavailable");
   });
   it("enforces the independent byte limit on actual agent message frames", async () => {
     const transform = createHarnessContextTransform({ projectRoot: "/tmp", work: null, profile, budgetTokens: 1000, budgetBytes: 128 });

@@ -238,8 +238,6 @@
     "build:native-text": "node ../../scripts/build-native-text-scan.mjs"
   },
   "dependencies": {
-    "@mariozechner/pi-agent-core": "0.67.1",
-    "@mariozechner/pi-ai": "0.67.1",
     "@sinclair/typebox": "^0.34.49",
     "dotenv": "^16.4.0",
     "epub-gen-memory": "^1.0.10",
@@ -248,7 +246,9 @@
     "js-yaml": "^4.1.1",
     "undici": "6.21.3",
     "unpdf": "^1.6.2",
-    "zod": "^3.25.76"
+    "zod": "^3.25.76",
+    "@earendil-works/pi-agent-core": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0"
   },
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",

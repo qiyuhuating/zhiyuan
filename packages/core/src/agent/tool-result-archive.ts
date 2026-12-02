@@ -1,8 +1,8 @@
-import { createHash, randomUUID } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
-import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
+import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { actionResultFacts } from "../harness/action-observation.js";
 import { z } from "zod";
 
@@ -19,21 +19,21 @@ type Manifest=z.infer<typeof manifestSchema>;
 type Reference={id:string;bytes:number;contentHash:string};
 
 function sha256(data: string | Buffer): string {
-  return createHash("sha256").update(data).digest("hex");
+  return hash("sha256",data);
 }
 
-async function publish(path: string, data: string): Promise<void> {
+async function publish(path: string, data: string | Buffer): Promise<void> {
   const temporary = path + "." + randomUUID() + ".tmp";
   try {
     await writeFile(temporary, data, {encoding:"utf8",flag:"wx"});
     await rename(temporary, path);
-  } finally {
+  } catch(error) {
     await rm(temporary, { force: true });
+    throw error;
   }
 }
 
-function buildManifest(text:string, full:string, contentHash:string):Manifest {
-  const bytes=Buffer.from(text,"utf8");
+function buildManifest(bytes:Buffer, full:string, contentHash:string):Manifest {
   const pages:Manifest["pages"]=[];
   for(let offset=0;offset<bytes.length;){
     let end=Math.min(offset+PAGE_BYTES,bytes.length);
@@ -74,7 +74,8 @@ export class ToolResultArchive {
     const details = result.details as Record<string, unknown> | undefined;
     const full = JSON.stringify(result);
     const contentHash = sha256(JSON.stringify(result.content));
-    const manifest=buildManifest(text,full,contentHash);
+    const textBytes=Buffer.from(text,"utf8");
+    const manifest=buildManifest(textBytes,full,contentHash);
     const encoded=JSON.stringify(manifest);
     // Oversized observations remain intact rather than publish an incomplete index.
     if(Buffer.byteLength(encoded)>MAX_MANIFEST_BYTES)return result;
@@ -82,8 +83,10 @@ export class ToolResultArchive {
     const previous=this.published.get(id);
     if(!previous||previous!==await this.fileIdentity(id)){
       await mkdir(this.directory, { recursive: true });
-      await publish(join(this.directory, id + ".json"), full);
-      await publish(join(this.directory, id + ".txt"), text);
+      // The two data files are independent. Wait for both before publishing
+      // the authenticated manifest, including on failure.
+      const writes=await Promise.allSettled([publish(join(this.directory,id+".json"),full),publish(join(this.directory,id+".txt"),textBytes)]);
+      for(const write of writes)if(write.status==="rejected")throw write.reason;
       // Publish the authenticated page index last. Its digest is the address.
       await publish(join(this.directory,id+".manifest"),encoded);
       const identity=await this.fileIdentity(id);

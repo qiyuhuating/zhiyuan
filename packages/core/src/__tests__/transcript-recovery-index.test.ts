@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { appendTranscriptSequenceEvents, readTranscriptPage, readTranscriptRevision, readTranscriptEvents, transcriptPath } from "../interaction/session-transcript.js";
 import { adaptRestoredAgentMessagesForModel, restoreAgentMessagesFromEvents, restoreAgentMessagesFromTranscript } from "../interaction/session-transcript-restore.js";
 import { restoreIndexedConversation, advanceConversationIndex } from "../interaction/transcript-recovery-index.js";

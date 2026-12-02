@@ -1,6 +1,10 @@
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
-import { DatabaseSync, type StatementSync } from "node:sqlite";
+import {channel} from "node:diagnostics_channel";
+import {performance} from "node:perf_hooks";
+import { resolve } from "node:path";
+import { EPISODE_INSERT_SQL, openEpisodeDatabase, ensureEpisodeSchema, recoverEpisodeOwners } from "./episode-schema.js";
+import { acquireEpisodeWriter, type EpisodeWriterLease, type EpisodeWriteRow } from "./episode-writer.js";
+import { decodeAudit, verifyAuditFragment } from "./audit-fragments.js";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 import {
   HARNESS_VERSION,
   CreativeEpisodeEventSchema,
@@ -13,56 +17,52 @@ import {
   type EpisodeStatus,
 } from "./contracts.js";
 
-function isLiveProcess(pid: number): boolean {
-  if(pid===process.pid)return true;
-  try { process.kill(pid, 0); return true; }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+const readerTrace=channel("zhiyuan.episode.reader");
+/** A rejected audit acknowledgement is not evidence that an external action was rolled back. */
+export class EpisodePersistenceError extends Error {
+  readonly code: string;
+  constructor(cause: unknown) {
+    super("Episode persistence failed: " + (cause instanceof Error ? cause.message : String(cause)), { cause });
+    this.name = "EpisodePersistenceError";
+    const code = (cause as { code?: unknown } | null)?.code;
+    this.code = typeof code === "string" ? code : "EPISODE_PERSISTENCE_FAILED";
+  }
 }
 
 export class CreativeEpisodeStore {
-  private readonly db: DatabaseSync;
+  private reader?:DatabaseSync;
+  private schemaReady=false;
+  private closed=false;
+  private get db():DatabaseSync{
+    if(this.closed)throw new Error("Episode store is closed.");
+    if(!this.reader){
+      const started=readerTrace.hasSubscribers?performance.now():0;
+      const db=openEpisodeDatabase(this.path,this.schemaReady);
+      try{if(!this.schemaReady)ensureEpisodeSchema(db);}
+      catch(error){db.close();throw error;}
+      this.reader=db;this.schemaReady=true;
+      if(started)readerTrace.publish({start:started,end:performance.now()});
+    }
+    return this.reader;
+  }
   private readonly statements=new Map<string,StatementSync>();
   private prepare(sql:string):StatementSync{
     let stmt=this.statements.get(sql);
     if(!stmt){stmt=this.db.prepare(sql);this.statements.set(sql,stmt);}
     return stmt;
   }
-  private readonly insertEvent: StatementSync;
+  private readonly writer?:EpisodeWriterLease;
+  private async persist<T>(pending:Promise<T>):Promise<T>{
+    try{return await pending;}catch(error){throw new EpisodePersistenceError(error);}
+  }
+  constructor(private readonly path:string,deferReader=false){
+    if(!deferReader||path===":memory:")void this.db;
+    if(path!==":memory:")this.writer=acquireEpisodeWriter(resolve(path),EPISODE_INSERT_SQL);
+  }
 
-  constructor(path: string) {
-    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
-    this.db = new DatabaseSync(path);
-    this.db.exec("PRAGMA busy_timeout = 5000");
-    this.db.exec("PRAGMA journal_mode = WAL");
-    this.db.exec("PRAGMA foreign_keys = ON");
-    try {
-      this.initializeSchema();
-      const columns = this.prepare("PRAGMA table_info(creative_episodes)").all();
-      if (!columns.some(column => column.name === "owner_pid")) {
-        this.db.exec("BEGIN IMMEDIATE");
-        try {
-          if (!this.prepare("PRAGMA table_info(creative_episodes)").all().some(column => column.name === "owner_pid")) {
-            this.db.exec("ALTER TABLE creative_episodes ADD COLUMN owner_pid INTEGER");
-          }
-          this.db.exec("COMMIT");
-        } catch (error) {
-          if(this.db.isTransaction)this.db.exec("ROLLBACK");
-          throw error;
-        }
-      }
-    } catch (error) {
-      this.db.close();
-      throw error;
-    }
-    this.insertEvent = this.prepare(`
-      INSERT INTO creative_episode_events (
-        episode_id, seq, timestamp, type, work_id, capability_id, action_id, payload_json
-      )
-      SELECT episode_id, (SELECT COALESCE(MAX(seq), -1) + 1 FROM creative_episode_events WHERE episode_id = creative_episodes.episode_id),
-             ?, ?, ?, ?, ?, ?
-      FROM creative_episodes WHERE episode_id = ?
-      RETURNING seq
-    `);
+  /** Async write-first path. Sync reads open a connection only when required. */
+  static forAsyncWrites(path:string):CreativeEpisodeStore{
+    return new CreativeEpisodeStore(path,true);
   }
 
   create(input: CreativeEpisode): CreativeEpisode {
@@ -94,6 +94,15 @@ export class CreativeEpisodeStore {
     }catch(error){if(this.db.isTransaction)this.db.exec("ROLLBACK");throw error;}
   }
 
+  async startAsync(input:CreativeEpisode,payload:CreativeEpisodeEvent["payload"],recover=false):Promise<CreativeEpisode>{
+    if(!this.writer){if(recover)this.recoverInterruptedEpisodes();return this.start(input,payload);}
+    const episode=CreativeEpisodeSchema.parse(input);
+    const event=CreativeEpisodeEventSchema.parse({version:HARNESS_VERSION,episodeId:episode.id,workId:episode.workId,type:"episode-started",payload,seq:0,timestamp:episode.startedAt});
+    await this.persist(this.writer.lifecycle(event,{create:episode,...(recover?{recover:true}:{})}));
+    this.schemaReady=true;
+    return episode;
+  }
+
   append(
     input: Omit<CreativeEpisodeEvent, "version" | "seq" | "timestamp">,
     timestamp = new Date().toISOString(),
@@ -106,17 +115,59 @@ export class CreativeEpisodeStore {
       seq: 0,
       timestamp,
     });
-    const row = this.insertEvent.get(
-      event.timestamp,
-      event.type,
-      event.workId,
-      event.capabilityId ?? null,
-      event.actionId ?? null,
-      JSON.stringify(event.payload),
-      event.episodeId,
-    ) as {seq:number}|undefined;
+    const row=this.prepare(EPISODE_INSERT_SQL).get(...this.eventRow(event)) as {seq:number}|undefined;
     if(!row)throw new Error(`Unknown creative episode: ${event.episodeId}`);
     return {...event,seq:row.seq};
+  }
+
+  private eventRow(event:CreativeEpisodeEvent):EpisodeWriteRow{
+    return [event.timestamp,event.type,event.workId,event.capabilityId??null,event.actionId??null,JSON.stringify(event.payload),event.episodeId];
+  }
+
+  /** Begin opening the dedicated connection while independent async work proceeds. */
+  prepareWrites():void{this.writer?.prepare();}
+
+  /** Resolves only after the dedicated writer commits the complete causal group. */
+  async appendAsync(input:Omit<CreativeEpisodeEvent,"version"|"seq"|"timestamp">):Promise<void>{
+    await this.appendBatchAsync([input]);
+  }
+
+  async appendBatchAsync(inputs:readonly Omit<CreativeEpisodeEvent,"version"|"seq"|"timestamp">[]):Promise<void>{
+    try{
+      if(!this.writer){this.appendBatch(inputs);return;}
+      const rows=inputs.map(input=>CreativeEpisodeEventSchema.parse({
+        version:HARNESS_VERSION,...input,seq:0,timestamp:new Date().toISOString(),
+      }));
+      await this.persist(this.writer.append(rows));
+      if(rows.length)this.schemaReady=true;
+    }catch(error){throw error instanceof EpisodePersistenceError?error:new EpisodePersistenceError(error);}
+  }
+
+  /** Read the authoritative binding, optionally bind a new Work, and append the
+   * action receipt in the same transaction. No read/ack round trip beforehand. */
+  async appendActionAsync(input:Omit<CreativeEpisodeEvent,"version"|"seq"|"timestamp">,bindIfUnbound?:string,preserveEventWorkId?:true):Promise<CreativeEpisode>{
+    try{
+      const event=CreativeEpisodeEventSchema.parse({version:HARNESS_VERSION,...input,seq:0,timestamp:new Date().toISOString()});
+      const binding=bindIfUnbound===undefined?undefined:WorkResourceIdSchema.parse(bindIfUnbound);
+      if(this.writer){
+        const receipt=await this.persist(this.writer.lifecycle(event,{actionReceipt:true,bindIfUnbound:binding,preserveEventWorkId}));
+        this.schemaReady=true;
+        return CreativeEpisodeSchema.parse({version:HARNESS_VERSION,...receipt});
+      }
+      this.db.exec("BEGIN IMMEDIATE");
+      try{
+        const episode=this.requireEpisode(event.episodeId);
+        if(episode.status!=="running")throw new Error("Cannot append action receipt to terminal episode: "+episode.id);
+        const workId=episode.workId??binding??null;
+        if(episode.workId===null&&workId!==null){
+          this.prepare("UPDATE creative_episodes SET work_id=? WHERE episode_id=? AND work_id IS NULL AND status='running'").run(workId,episode.id);
+          this.append({episodeId:episode.id,workId,type:"episode-work-bound",payload:{}},event.timestamp);
+        }
+        this.append({episodeId:event.episodeId,workId:preserveEventWorkId?event.workId:workId,type:event.type,capabilityId:event.capabilityId,actionId:event.actionId,payload:event.payload},event.timestamp);
+        this.db.exec("COMMIT");
+        return {...episode,workId};
+      }catch(error){if(this.db.isTransaction)this.db.exec("ROLLBACK");throw error;}
+    }catch(error){throw error instanceof EpisodePersistenceError?error:new EpisodePersistenceError(error);}
   }
 
   /** Atomically record evidence from a single causal boundary. */
@@ -162,6 +213,16 @@ export class CreativeEpisodeStore {
     }catch(error){if(this.db.isTransaction)this.db.exec("ROLLBACK");throw error;}
   }
 
+  async finishWithEventAsync(episodeId:string,status:Exclude<EpisodeStatus,"running">,completedAt=new Date().toISOString()):Promise<CreativeEpisode>{
+    if(!this.writer)return this.finishWithEvent(episodeId,status,completedAt);
+    const id=HarnessIdSchema.parse(episodeId);
+    const terminal=EpisodeStatusSchema.exclude(["running"]).parse(status);
+    const event=CreativeEpisodeEventSchema.parse({version:HARNESS_VERSION,episodeId:id,workId:null,type:"episode-"+terminal,payload:{},seq:0,timestamp:completedAt});
+    const receipt=await this.persist(this.writer.lifecycle(event,{finish:terminal}));
+    this.schemaReady=true;
+    return CreativeEpisodeSchema.parse({version:HARNESS_VERSION,...receipt});
+  }
+
   getEpisode(episodeId: string): CreativeEpisode | undefined {
     const id = HarnessIdSchema.parse(episodeId);
     const row = this.prepare(`
@@ -171,6 +232,15 @@ export class CreativeEpisodeStore {
       WHERE episode_id = ?
     `).get(id) as unknown as Record<string, unknown> | undefined;
     return row ? CreativeEpisodeSchema.parse({ version: HARNESS_VERSION, ...row }) : undefined;
+  }
+
+  async requireEpisodeAsync(episodeId:string):Promise<CreativeEpisode>{
+    if(!this.writer)return this.requireEpisode(episodeId);
+    const id=HarnessIdSchema.parse(episodeId);
+    const row=await this.persist(this.writer.readEpisode(id));
+    this.schemaReady=true;
+    if(!row)throw new Error("Unknown creative episode: "+id);
+    return CreativeEpisodeSchema.parse({version:HARNESS_VERSION,...row});
   }
 
   requireEpisode(episodeId: string): CreativeEpisode {
@@ -245,6 +315,15 @@ export class CreativeEpisodeStore {
     }
   }
 
+  async bindWorkAsync(episodeId:string,workId:string,timestamp=new Date().toISOString()):Promise<CreativeEpisode>{
+    if(!this.writer)return this.bindWork(episodeId,workId,timestamp);
+    const id=HarnessIdSchema.parse(episodeId),boundWorkId=WorkResourceIdSchema.parse(workId);
+    const event=CreativeEpisodeEventSchema.parse({version:HARNESS_VERSION,episodeId:id,seq:0,timestamp,type:"episode-work-bound",workId:boundWorkId,payload:{}});
+    const receipt=await this.persist(this.writer.lifecycle(event,{bind:boundWorkId}));
+    this.schemaReady=true;
+    return CreativeEpisodeSchema.parse({version:HARNESS_VERSION,...receipt});
+  }
+
   listEpisodes(options: {
     readonly workId?: string;
     readonly profileId?: string;
@@ -282,20 +361,71 @@ export class CreativeEpisodeStore {
 
   listEvents(episodeId: string, type?: string): CreativeEpisodeEvent[] {
     const id = HarnessIdSchema.parse(episodeId);
+    return this.readEvents(
+      `WHERE episode_id = ?${type === undefined ? "" : " AND type = ?"} ORDER BY seq ASC`,
+      [id,...(type===undefined?[]:[HarnessIdSchema.parse(type)])],
+    );
+  }
+
+  /** Read a bounded page in primary-key order, without OFFSET or a total-count scan. */
+  listEventPage(episodeId:string,after=-1,limit=100):{events:CreativeEpisodeEvent[];nextAfter:number|null}{
+    const id=HarnessIdSchema.parse(episodeId);
+    if(!Number.isSafeInteger(after)||after< -1||!Number.isSafeInteger(limit)||limit<1||limit>500)
+      throw new RangeError("Invalid episode event cursor or page size.");
+    const events=this.readEvents("WHERE episode_id=? AND seq>? ORDER BY seq ASC LIMIT ?",[id,after,limit+1]);
+    const hasMore=events.length>limit;
+    if(hasMore)events.pop();
+    return {events,nextAfter:hasMore?events.at(-1)!.seq:null};
+  }
+
+  /** List headers without selecting, reconstructing or serializing payloads. */
+  listEventHeaders(episodeId:string,after=-1,limit=100):{events:Array<{seq:number;type:string}>;nextAfter:number|null}{
+    const id=HarnessIdSchema.parse(episodeId);
+    if(!Number.isSafeInteger(after)||after< -1||!Number.isSafeInteger(limit)||limit<1||limit>500)
+      throw new RangeError("Invalid episode event cursor or page size.");
+    const events=this.prepare("SELECT seq,type FROM creative_episode_events WHERE episode_id=? AND seq>? ORDER BY seq ASC LIMIT ?").all(id,after,limit+1) as Array<{seq:number;type:string}>;
+    const hasMore=events.length>limit;
+    if(hasMore)events.pop();
+    return {events,nextAfter:hasMore?events.at(-1)!.seq:null};
+  }
+
+  getEvent(episodeId:string,seq:number):CreativeEpisodeEvent|undefined{
+    const id=HarnessIdSchema.parse(episodeId);
+    if(!Number.isSafeInteger(seq)||seq<0)throw new RangeError("Invalid episode event sequence.");
+    return this.readEvents("WHERE episode_id=? AND seq=?",[id,seq])[0];
+  }
+
+  private readEvents(clause:string,values:(string|number)[]):CreativeEpisodeEvent[]{
     const stmt=this.prepare(`
-      SELECT episode_id,seq,timestamp,type,work_id,capability_id,action_id,payload_json
-      FROM creative_episode_events
-      WHERE episode_id = ?${type === undefined ? "" : " AND type = ?"}
-      ORDER BY seq ASC
+      SELECT episode_id,seq,timestamp,type,work_id,capability_id,action_id,payload_json,
+        CASE WHEN type IN ('model-call-started','model-call-completed') THEN EXISTS(
+          SELECT 1 FROM creative_episode_audit_encoding a WHERE a.episode_id=creative_episode_events.episode_id AND a.seq=creative_episode_events.seq
+        ) ELSE 0 END
+      FROM creative_episode_events ${clause}
     `);
     stmt.setReturnArrays(true);
-    type EventRow=[string,number,string,string,string|null,string|null,string|null,string];
-    const rows=stmt.all(id,...(type===undefined?[]:[HarnessIdSchema.parse(type)])) as unknown as EventRow[];
-    return rows.map(([episodeId,seq,timestamp,type,workId,capabilityId,actionId,payloadJson])=>CreativeEpisodeEventSchema.parse({
+    type EventRow=[string,number,string,string,string|null,string|null,string|null,string,number];
+    const rows=stmt.all(...values) as unknown as EventRow[];
+    const verified=new Map<string,string>();
+    let verifiedBytes=0;
+    return rows.map(([episodeId,seq,timestamp,type,workId,capabilityId,actionId,payloadJson,encoded])=>CreativeEpisodeEventSchema.parse({
       version:HARNESS_VERSION,episodeId,seq,timestamp,type,workId,
       ...(typeof capabilityId==="string"?{capabilityId}:{}),
       ...(typeof actionId==="string"?{actionId}:{}),
-      payload:JSON.parse(payloadJson),
+      payload:encoded?decodeAudit(payloadJson,id=>{
+        const cached=verified.get(id);
+        if(cached!==undefined){
+          if(!this.prepare("SELECT 1 FROM creative_episode_audit_refs WHERE episode_id=? AND seq=? AND fragment_id=?").get(episodeId,seq,id))
+            throw new Error("Missing audit fragment: "+id);
+          return cached;
+        }
+        const fragment=this.prepare("SELECT f.json FROM creative_episode_audit_refs r JOIN creative_episode_audit_fragments f ON f.id=r.fragment_id WHERE r.episode_id=? AND r.seq=? AND r.fragment_id=?").get(episodeId,seq,id) as {json:string}|undefined;
+        if(!fragment)throw new Error("Missing audit fragment: "+id);
+        const text=verifyAuditFragment(id,fragment.json);
+        const bytes=text.length*2+128;
+        if(verifiedBytes+bytes<=16*1024*1024){verified.set(id,text);verifiedBytes+=bytes;}
+        return text;
+      }):JSON.parse(payloadJson),
     }));
 
   }
@@ -304,100 +434,28 @@ export class CreativeEpisodeStore {
     completedAt = new Date().toISOString(),
     reason = "studio-process-restarted",
   ): number {
-    // Do not contend with active writers when every running episode has a live owner.
-    const running=this.prepare(`
-      SELECT episode_id AS episodeId, work_id AS workId, owner_pid AS ownerPid
-      FROM creative_episodes WHERE status = 'running' ORDER BY started_at ASC, episode_id ASC
-    `);
-    type Running={readonly episodeId:string;readonly workId:string|null;readonly ownerPid:number|null};
-    const candidates=(running.all() as unknown as Running[]).filter(row=>!row.ownerPid||!isLiveProcess(row.ownerPid));
-    if(!candidates.length)return 0;
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      // Recheck the candidate under the write lock; another connection may have recovered it.
-      const current=this.prepare(`SELECT episode_id AS episodeId,work_id AS workId,owner_pid AS ownerPid FROM creative_episodes WHERE episode_id=? AND status='running'`);
-      const rows=candidates.flatMap(candidate=>{const row=current.get(candidate.episodeId) as Running|undefined;return row?[row]:[];});
-      let recovered = 0;
-      for (const row of rows) {
-        if (row.ownerPid && isLiveProcess(row.ownerPid)) continue;
-        const seqRow = this.prepare(
-          "SELECT COALESCE(MAX(seq), -1) + 1 AS seq FROM creative_episode_events WHERE episode_id = ?",
-        ).get(row.episodeId) as unknown as { readonly seq: number };
-        const event = CreativeEpisodeEventSchema.parse({
-          version: HARNESS_VERSION,
-          episodeId: row.episodeId,
-          seq: seqRow.seq,
-          timestamp: completedAt,
-          type: "episode-failed",
-          workId: row.workId,
-          payload: { reason },
-        });
-        this.prepare(`
-          INSERT INTO creative_episode_events (
-            episode_id, seq, timestamp, type, work_id,
-            capability_id, action_id, payload_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          event.episodeId,
-          event.seq,
-          event.timestamp,
-          event.type,
-          event.workId,
-          null,
-          null,
-          JSON.stringify(event.payload),
-        );
-        this.prepare(`
-          UPDATE creative_episodes
-          SET status = 'failed', completed_at = ?
-          WHERE episode_id = ? AND status = 'running'
-        `).run(completedAt, row.episodeId);
-        recovered++;
-      }
-      this.db.exec("COMMIT");
-      return recovered;
-    } catch (error) {
-      if(this.db.isTransaction)this.db.exec("ROLLBACK");
-      throw error;
-    }
+    return recoverEpisodeOwners(this.db,completedAt,reason);
+  }
+
+  async recoverInterruptedEpisodesAsync(completedAt=new Date().toISOString(),reason="studio-process-restarted"):Promise<number>{
+    if(!this.writer)return this.recoverInterruptedEpisodes(completedAt,reason);
+    const recovered=await this.persist(this.writer.recover(completedAt,reason));
+    this.schemaReady=true;
+    return recovered;
+  }
+
+  async closeAsync():Promise<void>{
+    // Leave the last WAL checkpoint to the dedicated writer connection.
+    const closeReader=()=>{if(this.closed)return;this.closed=true;this.statements.clear();this.reader?.close();this.reader=undefined;};
+    if(this.writer)await this.writer.closeAsync(closeReader);
+    else closeReader();
   }
 
   close(): void {
-    this.db.close();
+    this.writer?.close();
+    if(this.closed)return;
+    this.closed=true;
+    this.reader?.close();this.reader=undefined;
     this.statements.clear();
-  }
-
-  private initializeSchema(): void {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS creative_episodes (
-        episode_id TEXT PRIMARY KEY,
-        work_id TEXT,
-        profile_id TEXT,
-        status TEXT NOT NULL,
-        started_at TEXT NOT NULL,
-        completed_at TEXT,
-        owner_pid INTEGER
-      );
-
-      CREATE TABLE IF NOT EXISTS creative_episode_events (
-        episode_id TEXT NOT NULL,
-        seq INTEGER NOT NULL,
-        timestamp TEXT NOT NULL,
-        type TEXT NOT NULL,
-        work_id TEXT,
-        capability_id TEXT,
-        action_id TEXT,
-        payload_json TEXT NOT NULL,
-        PRIMARY KEY (episode_id, seq),
-        FOREIGN KEY (episode_id) REFERENCES creative_episodes(episode_id) ON DELETE CASCADE
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_creative_episodes_recent ON creative_episodes(started_at DESC,episode_id DESC);
-      CREATE INDEX IF NOT EXISTS idx_creative_episode_events_type
-        ON creative_episode_events(type);
-      CREATE INDEX IF NOT EXISTS idx_creative_episodes_work
-        ON creative_episodes(work_id, started_at);
-      CREATE INDEX IF NOT EXISTS creative_episode_event_work ON creative_episode_events(work_id, episode_id);
-    `);
   }
 }

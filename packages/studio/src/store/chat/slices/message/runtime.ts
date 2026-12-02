@@ -337,32 +337,50 @@ export function hasAnyInFlightExecution(messages: ReadonlyArray<Message>): boole
  * 按 execution id 在全部消息里定位工具卡并更新（并行聊天时任务卡挂在更早的
  * 任务轮消息上，不能只在当前 streamTs 的消息里找）。找不到时返回 null。
  */
+// Message arrays are immutable snapshots. Reuse locations across status-only updates.
+const toolPartLocations = new WeakMap<ReadonlyArray<Message>, Map<string, number[]>>();
+
+function indexToolParts(messages: ReadonlyArray<Message>): Map<string, number[]> {
+  const cached = toolPartLocations.get(messages);
+  if (cached) return cached;
+  const locations = new Map<string, number[]>();
+  for (let index = 0; index < messages.length; index++) {
+    for (const part of messages[index]!.parts ?? []) {
+      if (part.type !== "tool") continue;
+      const indices = locations.get(part.execution.id);
+      if (!indices) locations.set(part.execution.id, [index]);
+      else if (indices[indices.length - 1] !== index) indices.push(index);
+    }
+  }
+  toolPartLocations.set(messages, locations);
+  return locations;
+}
+
 export function updateToolPartById(
   messages: ReadonlyArray<Message>,
   executionId: string,
   update: (execution: ToolExecution) => ToolExecution,
 ): ReadonlyArray<Message> | null {
-  let found = false;
-  const next = messages.map((message) => {
-    const hasPart = message.parts?.some(
-      (part) => part.type === "tool" && part.execution.id === executionId,
-    ) ?? false;
-    if (!hasPart) return message;
-    if (found) {
-      const parts = (message.parts ?? []).filter((part) => (
-        part.type !== "tool" || part.execution.id !== executionId
-      ));
-      return { ...message, ...deriveFlat(parts), parts };
-    }
-    found = true;
-    const parts = (message.parts ?? []).map((part) => (
-      part.type === "tool" && part.execution.id === executionId
-        ? { type: "tool" as const, execution: update(part.execution) }
-        : part
-    ));
-    return { ...message, ...deriveFlat(parts), parts };
-  });
-  return found ? next : null;
+  const locations = indexToolParts(messages);
+  const indices = locations.get(executionId);
+  if (!indices) return null;
+  const next = messages.slice();
+  let sameIds = indices.length === 1;
+  for (let position = 0; position < indices.length; position++) {
+    const index = indices[position]!;
+    const message = messages[index]!;
+    const parts = position === 0
+      ? (message.parts ?? []).map(part => {
+          if (part.type !== "tool" || part.execution.id !== executionId) return part;
+          const execution = update(part.execution);
+          if (execution.id !== executionId) sameIds = false;
+          return { type: "tool" as const, execution };
+        })
+      : (message.parts ?? []).filter(part => part.type !== "tool" || part.execution.id !== executionId);
+    next[index] = { ...message, ...deriveFlat(parts), parts };
+  }
+  if (sameIds) toolPartLocations.set(next, locations);
+  return next;
 }
 
 export function markRunningToolsFailed(

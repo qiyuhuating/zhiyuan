@@ -48,11 +48,8 @@ interface AttachSessionStreamListenersInput {
 
 export const STREAM_TEXT_FLUSH_MS = 48;
 export const TOOL_PROGRESS_FLUSH_MS = 750;
-export const MAX_TOOL_LOGS = 80;
-
-export type StreamTextDelta =
-  | { kind: "thinking"; text: string }
-  | { kind: "text"; text: string };
+import { applyStreamTextDeltas, appendBoundedToolLogs, type StreamTextDelta } from "./stream-reducer";
+export { applyStreamTextDeltas, appendBoundedToolLogs, MAX_TOOL_LOGS, type StreamTextDelta } from "./stream-reducer";
 
 interface StreamProgressEventData {
   readonly status?: string;
@@ -75,41 +72,6 @@ function numberOrZero(value: unknown): number {
 function eventExecutionId(data: unknown): string | undefined {
   const executionId = (data as { executionId?: unknown } | null)?.executionId;
   return typeof executionId === "string" && executionId ? executionId : undefined;
-}
-
-export function applyStreamTextDeltas(
-  parts: ReadonlyArray<MessagePart>,
-  deltas: ReadonlyArray<StreamTextDelta>,
-): MessagePart[] {
-  const next = [...parts];
-
-  for (const delta of deltas) {
-    if (!delta.text) continue;
-
-    if (delta.kind === "thinking") {
-      const last = next[next.length - 1];
-      if (last?.type === "thinking") {
-        next[next.length - 1] = { ...last, content: last.content + delta.text };
-      }
-      continue;
-    }
-
-    const last = next[next.length - 1];
-    if (last?.type === "text") {
-      next[next.length - 1] = { ...last, content: last.content + delta.text };
-    } else {
-      next.push({ type: "text", content: delta.text });
-    }
-  }
-
-  return next;
-}
-
-export function appendBoundedToolLogs(
-  existing: ReadonlyArray<string> | undefined,
-  incoming: ReadonlyArray<string>,
-): string[] {
-  return [...(existing ?? []), ...incoming].slice(-MAX_TOOL_LOGS);
 }
 
 /**

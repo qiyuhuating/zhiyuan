@@ -92,5 +92,42 @@ it("executes an approved dependency graph and recovers a committed write without
     expect(done.status).toBe("completed");
     expect(done.tasks[0]).toMatchObject({attempts:2,status:"committed"});
     expect(done.tasks[0]!.attemptId).not.toBe(attempt.attemptId);
+    // A ready dependent must run as soon as a lane frees, not wait for a slow sibling.
+    const parallel:GoalPlan={...interrupted,id:"goal-refill",nodes:[
+      {...revised,id:"slow",dependsOn:[]},
+      {...revised,id:"fast",dependsOn:[]},
+      {...revised,id:"next",dependsOn:["fast"]},
+    ]};
+    goals.create(parallel);runtime.approve(parallel.id);
+    let release!:()=>void;
+    const gate=new Promise<void>(resolve=>{release=resolve;});
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>{controller.abort(new Error("Refill stalled"));release();},3000);
+    try {
+      const result=await runtime.run(parallel.id,async({node})=>{
+        if(node.id==="slow")await gate;
+        if(node.id==="next")release();
+        return "Verified";
+      },controller.signal);
+      expect(result.status).toBe("completed");
+    } finally {clearTimeout(timeout);}
+
+    const cancelled:GoalPlan={...interrupted,id:"goal-cancel",nodes:[{...revised,dependsOn:[]}]};
+    goals.create(cancelled);runtime.approve(cancelled.id);
+    const stop=new AbortController();
+    const paused=await runtime.run(cancelled.id,async({signal})=>{
+      stop.abort(new Error("Host pause"));
+      expect(signal?.aborted).toBe(true);
+      return "Must not commit after pause";
+    },stop.signal);
+    expect(paused.status).toBe("paused");
+    expect(paused.tasks[0]).toMatchObject({status:"paused",attempts:1,receipt:{artifacts:expect.any(Array)}});
+    const restored=await runtime.recover(cancelled.id,revised.id,async({signal})=>{
+      expect(signal?.aborted).toBe(false);
+      return "Reconciled retained receipt";
+    });
+    expect(restored.status).toBe("completed");
+    expect(restored.tasks[0]?.attemptId).toBe(paused.tasks[0]?.attemptId);
+
   } finally { goals?.close();episodes?.close();await rm(root,{recursive:true,force:true}); }
 });

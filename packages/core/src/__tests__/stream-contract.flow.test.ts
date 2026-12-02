@@ -35,7 +35,7 @@ it.each([true, false])('enforces required tool selection without rejecting an or
       baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`, apiFormat: 'chat', stream: streaming, temperature: 0, thinkingBudget: 0 });
     const context = { messages: [{ role: 'user' as const, content: 'Submit a value.', timestamp: 1 }],
       tools: [{ name: 'submit_value', description: 'Submit', parameters: Type.Object({ value: Type.Number() }) }] };
-    const run = async (toolChoice?: unknown) => {
+    const run = async (toolChoice?: import("../agent/pi-stream.js").SimpleStreamOptions["toolChoice"]) => {
       const options = { apiKey: 'fixture', maxTokens: 128, toolChoice };
       const events = streaming ? guardedPiStream(client._piModel!, context, options) : guardedPiNonStreaming(client._piModel!, context, options);
       for await (const _event of events) {}
@@ -92,6 +92,7 @@ it.each(["chat", "responses", "anthropic"] as const)("carries the required resul
         send({ type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 0 } });
         send({ type: "message_stop" }); response.end(); return;
       }
+      if (apiFormat === "chat") send({ id: "fixture", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
       response.end("data: [DONE]\n\n"); return;
     }
     if (apiFormat === "responses") {
@@ -303,3 +304,56 @@ it('requests only prose when keeping choices and retains option regeneration as 
   expect(requests.map(r=>Object.keys(r.tools[0].function.parameters.properties).sort())).toEqual([['sceneText'],['sceneText','suggestedActions']]);
  }finally{server.closeAllConnections();await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}
 },15000);
+
+it.each([true,false])("waits for durable audit before HTTP and before a tool result becomes executable (stream=%s)", async streaming => {
+  let requests=0;
+  const server=createServer(async (request,response)=>{
+    for await(const _chunk of request){}
+    requests++;
+    const tool={id:"audit-tool",type:"function",function:{name:"submit_value",arguments:'{"value":7}'}};
+    if(streaming){
+      response.writeHead(200,{"Content-Type":"text/event-stream"});
+      response.write("data: "+JSON.stringify({id:"audit",object:"chat.completion.chunk",choices:[{index:0,delta:{role:"assistant",tool_calls:[{...tool,index:0}]},finish_reason:null}]})+"\n\n");
+      response.end("data: "+JSON.stringify({id:"audit",object:"chat.completion.chunk",choices:[{index:0,delta:{},finish_reason:"tool_calls"}]})+"\n\ndata: [DONE]\n\n");
+    }else{
+      response.writeHead(200,{"Content-Type":"application/json"});
+      response.end(JSON.stringify({choices:[{message:{role:"assistant",tool_calls:[tool]},finish_reason:"tool_calls"}]}));
+    }
+  });
+  server.listen(0,"127.0.0.1");await once(server,"listening");
+  const gate=()=>{
+    let resolve!:()=>void,reject!:(error:Error)=>void;
+    const promise=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});
+    return {promise,resolve,reject};
+  };
+  const start=gate(),startSeen=gate(),finish=gate(),finishSeen=gate();
+  try{
+    const client=createLLMClient({service:"custom",provider:"openai",configSource:"studio",model:"fixture",apiKey:"fixture",
+      baseUrl:"http://127.0.0.1:"+(server.address() as {port:number}).port+"/v1",apiFormat:"chat",stream:streaming,temperature:0,thinkingBudget:0});
+    const context={messages:[{role:"user" as const,content:"Submit.",timestamp:1}],tools:[{name:"submit_value",description:"Submit",parameters:Type.Object({value:Type.Number()})}]};
+    const sink=Object.assign(()=>{throw Error("Unexpected synchronous evidence write");},{
+      batchAsync:async()=>{startSeen.resolve();await start.promise;},
+      writeAsync:async(type:string)=>{if(type==="model-call-completed"){finishSeen.resolve();await finish.promise;}},
+    });
+    const stream=withExecutionEvidence(sink,()=>streaming
+      ? guardedPiStream(client._piModel!,context,{apiKey:"fixture",maxTokens:128},0)
+      : guardedPiNonStreaming(client._piModel!,context,{apiKey:"fixture",maxTokens:128},undefined,0));
+    let terminal=false;
+    const received=(async()=>{for await(const event of stream){if(event.type==="done"||event.type==="error")terminal=true;}return stream.result();})();
+    await startSeen.promise;
+    expect(requests).toBe(0);
+    start.resolve();
+    await finishSeen.promise;
+    expect(requests).toBe(1);
+    expect(terminal).toBe(false);
+    finish.reject(new Error("Fixture commit failure"));
+    const result=await received;
+    expect(result.stopReason).toBe("error");
+    expect(result.content.some(part=>part.type==="toolCall")).toBe(false);
+    expect(result.errorMessage).toContain("Fixture commit failure");
+  }finally{
+    start.resolve();finish.resolve();
+    server.closeAllConnections();
+    await new Promise<void>(resolve=>server.close(()=>resolve()));
+  }
+},10000);
