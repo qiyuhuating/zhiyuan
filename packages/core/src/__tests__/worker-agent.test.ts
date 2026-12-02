@@ -162,7 +162,7 @@ describe("Pi worker harness", () => {
   });
 
   it("submits host-consumed state through one typed Pi tool call", async () => {
-    const { createAssistantMessageEventStream } = await import("@mariozechner/pi-ai");
+    const { createAssistantMessageEventStream } = await import("@earendil-works/pi-ai");
     guardedPiStreamMock.mockImplementation((model: AgentContext["client"]["_piModel"]) => {
       const stream = createAssistantMessageEventStream();
       const message = {
@@ -219,7 +219,7 @@ describe("Pi worker harness", () => {
   });
 
   it("honors non-streaming transport for structured worker submissions", async () => {
-    const { createAssistantMessageEventStream } = await import("@mariozechner/pi-ai");
+    const { createAssistantMessageEventStream } = await import("@earendil-works/pi-ai");
     guardedPiNonStreamingMock.mockImplementation((model: AgentContext["client"]["_piModel"]) => {
       const stream = createAssistantMessageEventStream();
       const message = {
@@ -294,7 +294,7 @@ it("keeps concurrent worker inputs, results and cancellation local to each invoc
 });
 
 it("accepts only the first validated structured result within a worker invocation",async()=>{
-  const {createAssistantMessageEventStream}=await import("@mariozechner/pi-ai");
+  const {createAssistantMessageEventStream}=await import("@earendil-works/pi-ai");
   guardedPiStreamMock.mockReset();
   guardedPiStreamMock.mockImplementation(model=>{
     const stream=createAssistantMessageEventStream();

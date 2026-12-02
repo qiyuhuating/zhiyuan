@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 const KNOWN_MODELS = new Set(["gpt-4o", "kimi-k2.5", "MiniMax-M2.7"]);
 
 // Mock pi-ai's getModel — returns undefined for models not in registry (like the real implementation)
-vi.mock("@mariozechner/pi-ai", () => ({
-  getModel: vi.fn((provider: string, modelId: string) => {
+vi.mock("@earendil-works/pi-ai/providers/all", () => ({
+  getBuiltinModel: vi.fn((provider: string, modelId: string) => {
     if (!KNOWN_MODELS.has(modelId)) return undefined;
     if (modelId === "MiniMax-M2.7" && provider === "anthropic") {
       return {
@@ -38,7 +38,6 @@ vi.mock("@mariozechner/pi-ai", () => ({
       maxTokens: 16384,
     };
   }),
-  getEnvApiKey: vi.fn(() => undefined),
 }));
 
 import { resolveServiceModel } from "../llm/service-resolver.js";

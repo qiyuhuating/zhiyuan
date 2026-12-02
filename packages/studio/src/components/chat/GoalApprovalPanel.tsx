@@ -72,7 +72,10 @@ export function GoalApprovalPanel({sessionId,isZh}:{sessionId:string;isZh:boolea
             {goal.status==="approved"&&<><button className={button} disabled={changing||running||active} onClick={()=>void act(goal,"run")}>{label("开始执行","Run")}</button><button className={button} disabled={changing} onClick={()=>void act(goal,"pause")}>{label("暂停","Pause")}</button></>}
             {goal.status==="paused"&&<button className={button} disabled={changing||running||active||uncertain} onClick={()=>void act(goal,"resume")}>{label("恢复调度","Resume")}</button>}
             {goal.status==="paused"&&!uncertain&&!active&&<button className={button} disabled={changing||running} onClick={()=>void act(goal,"replan")}>{label("\u91cd\u65b0\u89c4\u5212","Replan")}</button>}
-            {!["completed","cancelled"].includes(goal.status)&&<button className={button} disabled={changing||running||active||uncertain} onClick={()=>void act(goal,"cancel")}>{goal.status==="draft"?label("拒绝","Reject"):label("取消","Cancel")}</button>}
+            {!["completed","cancelled"].includes(goal.status)&&<button className={button} disabled={changing||running||active} onClick={()=>{
+              if (!uncertain || window.confirm(label("放弃未解决的任务？已经发生的写入不会撤销，执行凭据和审计记录将保留。","Abandon unresolved tasks? Existing writes are not rolled back; receipts and audit history are retained.")))
+                void act(goal,"cancel",uncertain?{abandonUnresolved:true}:undefined);
+            }}>{goal.status==="draft"?label("拒绝","Reject"):uncertain?label("放弃目标","Abandon goal"):label("取消","Cancel")}</button>}
           </div>
         </div>}
       </div>;

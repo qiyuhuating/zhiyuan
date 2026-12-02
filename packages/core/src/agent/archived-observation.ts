@@ -1,4 +1,5 @@
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { JsonObject } from "@earendil-works/pi-ai";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 
 function object(value: unknown): value is Record<string,unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -62,5 +63,5 @@ export function compactArchivedObservation(message:AgentMessage):AgentMessage {
   const {displayText:_display,...facts}=details!;
   const window=details?.windowArchive;
   const retained=object(window)?{...(object(window.facts)?window.facts:{}),windowArchive:window,hostExecution:details?.hostExecution,recoveredToolCallIds:details?.recoveredToolCallIds}:facts;
-  return {...message,content:[{type:"text",text}],details:retained};
+  return {...message,content:[{type:"text",text}],details:retained as JsonObject};
 }

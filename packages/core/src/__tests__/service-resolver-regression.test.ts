@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 
 // Simulate pi-ai returning MiniMax's stale Anthropic-compatible route.
 // Our resolveServiceModel should override it with the current OpenAI-compatible preset.
-vi.mock("@mariozechner/pi-ai", () => ({
-  getModel: vi.fn((provider: string, modelId: string) => {
+vi.mock("@earendil-works/pi-ai/providers/all", () => ({
+  getBuiltinModel: vi.fn((provider: string, modelId: string) => {
     if (modelId === "MiniMax-M2.7") {
       return {
         id: "MiniMax-M2.7",
@@ -23,7 +23,6 @@ vi.mock("@mariozechner/pi-ai", () => ({
     }
     return undefined;
   }),
-  getEnvApiKey: vi.fn(() => undefined),
 }));
 
 import { resolveServiceModel } from "../llm/service-resolver.js";

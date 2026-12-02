@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, readdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { DatabaseSync, backup } from "node:sqlite";
-import { recordExecutionEvidence, updateExecutionWork } from "./execution-evidence.js";
+import { recordExecutionEvidenceAsync, updateExecutionWork } from "./execution-evidence.js";
 import { basename, extname, join, relative } from "node:path";
 import { toPosixPath } from "../utils/posix-path.js";
 import {
@@ -233,7 +233,7 @@ export async function syncWorkSourceArtifacts(input: {
     ],
   });
   updateExecutionWork(next);
-  recordExecutionEvidence("work-artifacts-synced", {workId:next.id,profileId:next.profileId,accepted:input.accept,
+  await recordExecutionEvidenceAsync("work-artifacts-synced", {workId:next.id,profileId:next.profileId,accepted:input.accept,
     artifacts:next.artifacts.map(artifact=>({artifactId:artifact.id,currentRevisionId:artifact.currentRevisionId,latestRevisionId:artifact.revisions.at(-1)?.id})),
   });
   return next;

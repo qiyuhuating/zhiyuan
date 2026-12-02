@@ -2,7 +2,11 @@ import type {WorkProfile, WorkManifest} from "./contracts.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 export type EvidenceEntry = readonly [type:string,payload:Record<string,unknown>];
-export type ExecutionEvidenceSink = ((type: string, payload: Record<string, unknown>) => void) & {batch?:(entries:readonly EvidenceEntry[])=>void};
+export type ExecutionEvidenceSink = ((type: string, payload: Record<string, unknown>) => void) & {
+  batch?:(entries:readonly EvidenceEntry[])=>void;
+  writeAsync?:(type:string,payload:Record<string,unknown>)=>Promise<void>;
+  batchAsync?:(entries:readonly EvidenceEntry[])=>Promise<void>;
+};
 const storage = new AsyncLocalStorage<{sink: ExecutionEvidenceSink; profile?: WorkProfile; work?: WorkManifest | null; baselineWork?: WorkManifest | null; authorRequest?: string}>();
 export function withExecutionEvidence<T>(sink: ExecutionEvidenceSink, task: () => T, profile?: WorkProfile, work?: WorkManifest | null, authorRequest?: string, baselineWork?: WorkManifest | null): T {
   const parent = storage.getStore();
@@ -19,6 +23,20 @@ export function recordExecutionEvidence(type: string, payload: Record<string, un
 export function recordExecutionEvidenceBatch(entries:readonly EvidenceEntry[]):void{
   const sink=storage.getStore()?.sink;
   if(sink?.batch)sink.batch(entries);
+  else if(sink)for(const [type,payload] of entries)sink(type,payload);
+}
+
+/** Await durable evidence at asynchronous causal boundaries. */
+export async function recordExecutionEvidenceAsync(type:string,payload:Record<string,unknown>):Promise<void>{
+  const sink=storage.getStore()?.sink;
+  if(sink?.writeAsync)await sink.writeAsync(type,payload);
+  else sink?.(type,payload);
+}
+
+export async function recordExecutionEvidenceBatchAsync(entries:readonly EvidenceEntry[]):Promise<void>{
+  const sink=storage.getStore()?.sink;
+  if(sink?.batchAsync)await sink.batchAsync(entries);
+  else if(sink?.batch)sink.batch(entries);
   else if(sink)for(const [type,payload] of entries)sink(type,payload);
 }
 

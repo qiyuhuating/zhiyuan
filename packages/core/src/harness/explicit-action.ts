@@ -1,4 +1,4 @@
-import type { AgentTool } from "@mariozechner/pi-agent-core";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { join } from "node:path";
 import type { ActionResult } from "./contracts.js";
 import { CreativeEpisodeStore } from "./episode-store.js";
@@ -28,21 +28,23 @@ export async function executeExplicitCapabilityTool(input: {
     : profiles.require(input.binding.profileId);
   const episodeWork = work?.profileId === profile.id ? work : null;
   const registry = createSingleToolCapabilityRegistry({ binding: input.binding, tool: input.tool });
-  const episodes = new CreativeEpisodeStore(join(input.projectRoot, ".inkos", "harness.sqlite"));
+  const episodes = CreativeEpisodeStore.forAsyncWrites(join(input.projectRoot, ".inkos", "harness.sqlite"));
   const runtime = new CreativeHarnessRuntime(input.projectRoot, registry, profiles, episodes);
-  const handle = runtime.startEpisode({
+  let handle: Awaited<ReturnType<CreativeHarnessRuntime["startEpisodeAsync"]>> | undefined;
+  try {
+    const episodeHandle = await runtime.startEpisodeAsync({
     profileId: profile.id,
     work: episodeWork,
     authorRequest: input.authorRequest,
     ...(input.episodeId ? { episodeId: input.episodeId } : {}),
-  });
-  try {
+    });
+    handle = episodeHandle;
     const result = await runWithAgentTrajectory({
       conversationId: opaqueConversationId(input.conversationId ?? handle.episode.id),
       runId: handle.episode.id,
       agentRole: "subagent",
     }, () => runtime.executeAction({
-        handle,
+        handle: episodeHandle,
         capabilityId: input.binding.capabilityId,
         actionId: input.binding.actionId,
         parameters: input.parameters,
@@ -51,16 +53,16 @@ export async function executeExplicitCapabilityTool(input: {
         signal: input.signal,
         onUpdate: input.onUpdate,
       }));
-    runtime.finishEpisode(handle, "completed");
+    await runtime.finishEpisodeAsync(handle, "completed");
     return result;
   } catch (error) {
     try {
-      runtime.finishEpisode(handle, input.signal?.aborted ? "cancelled" : "failed");
+      if (handle) await runtime.finishEpisodeAsync(handle, input.signal?.aborted ? "cancelled" : "failed");
     } catch {
       // Preserve the original action error if the episode is already terminal.
     }
     throw error;
   } finally {
-    episodes.close();
+    await episodes.closeAsync();
   }
 }

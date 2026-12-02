@@ -1,5 +1,5 @@
 import { Type } from "@sinclair/typebox";
-import type { AgentTool } from "@mariozechner/pi-agent-core";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { createBuiltInWorkProfileRegistry } from "../builtin-profiles.js";
 import { createInitialWorkManifestWrite } from "../source-sync.js";
 import { loadWorkManifest } from "../work-store.js";

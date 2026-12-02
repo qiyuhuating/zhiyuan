@@ -1,5 +1,5 @@
-import { Agent } from "@mariozechner/pi-agent-core";
-import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
+import { Agent } from "@earendil-works/pi-agent-core";
+import type { AgentTool, AgentToolResult, AgentToolParams } from "@earendil-works/pi-agent-core";
 import {
   createAssistantMessageEventStream,
   type Api,
@@ -7,9 +7,9 @@ import {
   type Context,
   type Message,
   type Model,
-  type Provider,
+  type ProviderId,
   type SimpleStreamOptions,
-} from "@mariozechner/pi-ai";
+} from "@earendil-works/pi-ai";
 import type { Static, TSchema } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import {
@@ -59,7 +59,7 @@ function workerModel(client: LLMClient, modelId: string, maxTokens?: number): Mo
     id: modelId,
     name: modelId,
     api: toPiApi(client.apiFormat),
-    provider: client.provider as Provider,
+    provider: client.provider as ProviderId,
     baseUrl: "",
     reasoning: false,
     input: ["text"],
@@ -133,6 +133,10 @@ function contextMessages(context: Context): LLMMessage[] {
     messages.push({ role: "system", content: context.systemPrompt });
   }
   for (const message of context.messages) {
+    if (message.role === "system") {
+      messages.push({role:"system",content:textFromContent(message.content)});
+      continue;
+    }
     if (message.role === "user") {
       messages.push({ role: "user", content: textFromContent(message.content) });
       continue;
@@ -350,7 +354,7 @@ export async function runWorkerAgentTool<TParameters extends TSchema>(
         lastValidationError=undefined;
         throw new Error(JSON.stringify(failure));
       }
-      return params as Static<TParameters>;
+      return params as AgentToolParams<TParameters>;
     },
     execute: async (_toolCallId, params): Promise<AgentToolResult<Static<TParameters>>> => {
       options.signal?.throwIfAborted();

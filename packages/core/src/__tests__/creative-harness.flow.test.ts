@@ -373,3 +373,29 @@ describe("creative harness mini-flows", () => {
     return root;
   }
 });
+it("does not manufacture a failure receipt after a mutation whose completion audit was rejected",async()=>{
+  const root=await mkdtemp(join(tmpdir(),"episode-uncertain-write-"));
+  const path=join(root,"harness.sqlite");
+  const episodes=new CreativeEpisodeStore(path);
+  const observer=new DatabaseSync(path);
+  try{
+    const capabilities=new CapabilityRegistry();
+    capabilities.register({id:"script",title:"Script",description:"",actions:[defineCapabilityAction({
+      id:"commit",title:"Commit",description:"Commit a fixture",risk:"recoverable-write",requiresConfirmation:true,
+      parameters:Type.Object({}),
+      async execute(context){
+        expect(episodes.listEvents(context.episodeId,"action-started")).toHaveLength(1);
+        await writeFile(join(root,"committed.txt"),"committed");
+        return ActionResultSchema.parse({status:"success",summary:"committed",artifacts:[],observations:[]});
+      },
+    })]});
+    const runtime=new CreativeHarnessRuntime(root,capabilities,createBuiltInWorkProfileRegistry(),episodes);
+    const handle=runtime.startEpisode({profileId:"script",episodeId:"episode-uncertain",mode:"goal"});
+    observer.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON creative_episode_events WHEN NEW.type='action-completed' BEGIN SELECT RAISE(ABORT,'fixture receipt rejected'); END;");
+    await expect(runtime.executeAction({handle,capabilityId:"script",actionId:"commit",parameters:{},source:"explicit",confirmed:true}))
+      .rejects.toMatchObject({name:"EpisodePersistenceError",message:expect.stringContaining("fixture receipt rejected")});
+    expect(await readFile(join(root,"committed.txt"),"utf8")).toBe("committed");
+    expect(episodes.listEvents(handle.episode.id).map(event=>event.type)).toEqual(["episode-started","action-started"]);
+    runtime.finishEpisode(handle,"failed");
+  }finally{observer.close();await episodes.closeAsync();await rm(root,{recursive:true,force:true});}
+});

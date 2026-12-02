@@ -1,7 +1,7 @@
 import { withWorkMutationScope } from "../../utils/work-mutation-scope.js";
 import { StateManager } from "../../state/manager.js";
-import { Type, type Static } from "@mariozechner/pi-ai";
-import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
+import { Type, type Static } from "@sinclair/typebox";
+import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { PipelineRunner } from "../../pipeline/runner.js";
 import {
   createLLMTranslationModel,

@@ -1,0 +1,86 @@
+diff --git a/dist/utils/transcript.js b/dist/utils/transcript.js
+index ac638f499d0fa924fc5a468709f674940565f514..a74619fc7b8643414cde0eddd07f8b1ff3b633e9 100644
+--- a/dist/utils/transcript.js
++++ b/dist/utils/transcript.js
+@@ -58,11 +58,16 @@ export function getCurrentTools(messages) {
+ export function getCurrentSystemMessage(messages) {
+     const content = [];
+     const sections = new Map();
++    const toolState = new Map();
+     let timestamp;
+     for (const message of messages) {
+         if (!isSystemMessage(message))
+             continue;
+         timestamp ??= message.timestamp;
++        for (const tool of message.toolsRemoved ?? [])
++            toolState.delete(tool.name);
++        for (const tool of message.toolsAdded ?? [])
++            toolState.set(tool.name, tool);
+         const text = contentText(message.content);
+         if (text.length > 0)
+             content.push(text);
+@@ -73,7 +78,7 @@ export function getCurrentSystemMessage(messages) {
+                 sections.set(name, value);
+         }
+     }
+-    const tools = getCurrentTools(messages);
++    const tools = [...toolState.values()];
+     if (timestamp === undefined && tools.length === 0)
+         return undefined;
+     return {
+@@ -120,26 +125,41 @@ export function toToolDeclaration(tool) {
+  * is exact. This avoids a deep-equal dependency in a browser-safe package.
+  */
+ export function declarationsEqual(left, right) {
++    // Equal JSON schemas need no parse/clone/second serialization.
++    // Retain the exact canonical fallback for differing representations.
++    if (left.name === right.name && left.description === right.description) {
++        const parameters = JSON.stringify(left.parameters);
++        if (parameters !== undefined && parameters === JSON.stringify(right.parameters) &&
++            JSON.stringify({ constrainedSampling: left.constrainedSampling }) ===
++                JSON.stringify({ constrainedSampling: right.constrainedSampling }))
++            return true;
++    }
+     return JSON.stringify(toToolDeclaration(left)) === JSON.stringify(toToolDeclaration(right));
+ }
+ /** Compare two complete tool states. A changed definition is a removal followed by an addition. */
+ export function getToolStateChanges(previous, current) {
+     const previousTools = new Map(previous.map((tool) => [tool.name, tool]));
+     const currentTools = new Map(current.map((tool) => [tool.name, tool]));
+-    return {
+-        toolsAdded: current
+-            .filter((tool) => {
+-            const previousTool = previousTools.get(tool.name);
+-            return previousTool === undefined || !declarationsEqual(previousTool, tool);
+-        })
+-            .map(toToolDeclaration),
+-        toolsRemoved: previous
+-            .filter((tool) => {
+-            const currentTool = currentTools.get(tool.name);
+-            return currentTool === undefined || !declarationsEqual(tool, currentTool);
+-        })
+-            .map((tool) => ({ name: tool.name })),
+-    };
++    const equalByName = new Map();
++    const toolsAdded = [];
++    const toolsRemoved = [];
++    for (const tool of current) {
++        const previousTool = previousTools.get(tool.name);
++        const equal = previousTool !== undefined && declarationsEqual(previousTool, tool);
++        if (currentTools.get(tool.name) === tool)
++            equalByName.set(tool.name, equal);
++        if (!equal)
++            toolsAdded.push(toToolDeclaration(tool));
++    }
++    for (const tool of previous) {
++        const currentTool = currentTools.get(tool.name);
++        const equal = currentTool !== undefined && (previousTools.get(tool.name) === tool
++            ? equalByName.get(tool.name)
++            : declarationsEqual(tool, currentTool));
++        if (!equal)
++            toolsRemoved.push({ name: tool.name });
++    }
++    return { toolsAdded, toolsRemoved };
+ }
+ /** Every definition referenced by transcript tool state, in first-declaration order. */
+ export function getDeclaredTools(messages) {
