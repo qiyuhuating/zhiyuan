@@ -1,5 +1,5 @@
+import type { SchemaTool } from "./schema-tool.js";
 import { Type, type Static } from "@sinclair/typebox";
-import type { AgentTool } from "@mariozechner/pi-agent-core";
 import type { ActionResult } from "../harness/contracts.js";
 import { loadWorkManifest } from "../harness/work-store.js";
 
@@ -71,7 +71,7 @@ export function createTurnCompletionTool(options: {
   readonly state: () => { readonly activeActions: number; readonly hasDelivery: boolean; readonly deliveryFailed: boolean };
   readonly complete: (result: TurnCompletion) => void;
   readonly validateDelivery?: () => Promise<void>;
-}): AgentTool<typeof TurnCompletionSchema> {
+}): SchemaTool<typeof TurnCompletionSchema> {
   return {
     name: TURN_COMPLETION_TOOL,
     label: "Finish response",

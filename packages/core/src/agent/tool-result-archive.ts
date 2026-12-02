@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
-import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
+import type { SchemaTool } from "./schema-tool.js";
+import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { actionResultFacts } from "../harness/action-observation.js";
 import { z } from "zod";
 
@@ -200,7 +201,7 @@ export class ToolResultArchive {
     }finally{await file.close();}
   }
 
-  tool(): AgentTool<ReturnType<typeof archiveReadParameters>> {
+  tool(): SchemaTool<ReturnType<typeof archiveReadParameters>> {
     return {
       name: "read_archived_tool_result",
       label: "Read archived tool result",

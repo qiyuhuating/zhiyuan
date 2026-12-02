@@ -1,5 +1,6 @@
-import { Type, type Static } from "@mariozechner/pi-ai";
-import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@mariozechner/pi-agent-core";
+import type { SchemaTool } from "./schema-tool.js";
+import { Type, type Static } from "@sinclair/typebox";
+import type { AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { PipelineRunner } from "../pipeline/runner.js";
 import {
   createNarrativeForecast,
@@ -88,7 +89,7 @@ export function createNarrativeForecastCreateTool(
     readonly defaultSkills?: ReadonlyArray<ActivatedSkillGuidance>;
     readonly activeSkills?: () => ReadonlyArray<ActivatedSkillGuidance>;
   } = {},
-): AgentTool<typeof ForecastCreateParams> {
+): SchemaTool<typeof ForecastCreateParams> {
   return {
     name: "create_narrative_forecast",
     description:
@@ -157,7 +158,7 @@ type ForecastGetParamsType = Static<typeof ForecastGetParams>;
 export function createNarrativeForecastGetTool(
   activeBookId: string | null,
   projectRoot: string,
-): AgentTool<typeof ForecastGetParams> {
+): SchemaTool<typeof ForecastGetParams> {
   return {
     name: "get_narrative_forecast",
     description:
@@ -205,7 +206,7 @@ type ForecastSelectParamsType = Static<typeof ForecastSelectParams>;
 export function createNarrativeForecastSelectTool(
   activeBookId: string | null,
   projectRoot: string,
-): AgentTool<typeof ForecastSelectParams> {
+): SchemaTool<typeof ForecastSelectParams> {
   return {
     name: "select_narrative_branch",
     description:

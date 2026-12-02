@@ -1,7 +1,8 @@
+import type { SchemaTool } from "./schema-tool.js";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
-import { Type, type Static } from "@mariozechner/pi-ai";
-import type { AgentMessage, AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
+import { Type, type Static } from "@sinclair/typebox";
+import type { AgentMessage, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { AgentSkill, SkillRegistry } from "../skills/index.js";
 import { safeChildPath } from "../utils/path-safety.js";
 import {
@@ -49,7 +50,7 @@ export interface ActivatedSkillGuidance {
 
 export function createUseSkillTool(
   options: CreateUseSkillToolOptions,
-): AgentTool<typeof UseSkillParams> {
+): SchemaTool<typeof UseSkillParams> {
   const disabled = new Set((options.disabledSkillIds ?? []).map(normalizeSkillId));
   return {
     name: "use_skill",

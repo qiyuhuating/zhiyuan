@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { Agent } from "@mariozechner/pi-agent-core";
+import { Agent } from "@earendil-works/pi-agent-core";
 import { preserveToolArgumentTypes } from "./tool-arguments.js";
 import { createGoalProposalTool } from "./goal-proposal-tool.js";
 import { ToolResultArchive } from "./tool-result-archive.js";
 import { createTurnCompletionTool, TurnArtifactDeliveries, TURN_COMPLETION_GUIDANCE, TURN_COMPLETION_TOOL, type TurnCompletion } from "./turn-completion.js";
-import type { AgentEvent, AgentMessage } from "@mariozechner/pi-agent-core";
-import { getModel, getEnvApiKey, createAssistantMessageEventStream } from "@mariozechner/pi-ai";
+import type { AgentEvent, AgentMessage } from "@earendil-works/pi-agent-core";
+import { getBuiltinModel as getModel } from "@earendil-works/pi-ai/providers/all";
+import { providerApiKey } from "../llm/pi-runtime.js";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type {
   Model,
   Api,
@@ -16,7 +18,7 @@ import type {
   Message,
   SimpleStreamOptions,
   ToolResultMessage,
-} from "@mariozechner/pi-ai";
+} from "@earendil-works/pi-ai";
 import type { PipelineRunner } from "../pipeline/runner.js";
 import { CreativeEpisodeStore } from "../harness/episode-store.js";
 import { CreativeHarnessRuntime, type AgentExecutionMode, type HarnessEpisodeHandle } from "../harness/runtime.js";
@@ -600,7 +602,7 @@ const ZERO_PI_USAGE: AssistantMessage["usage"] = {
 function resumedActionMessages(
   model: Model<Api>,
   action: NonNullable<AgentSessionConfig["resumeAction"]>,
-): readonly [AssistantMessage, ToolResultMessage<ActionResult & { displayText: string }>] {
+): readonly [AssistantMessage, ToolResultMessage] {
   const toolName = capabilityToolName(action.capabilityId, action.actionId);
   const timestamp = Date.now();
   return [
@@ -610,7 +612,7 @@ function resumedActionMessages(
         type: "toolCall",
         id: action.toolCallId,
         name: toolName,
-        arguments: action.parameters,
+        arguments: JSON.parse(JSON.stringify(action.parameters)),
       }],
       api: model.api,
       provider: model.provider,
@@ -624,7 +626,7 @@ function resumedActionMessages(
       toolCallId: action.toolCallId,
       toolName,
       content: [{ type: "text", text: renderActionResultForAgent(action.result) }],
-      details: { ...action.result, displayText: action.result.content ?? action.result.summary },
+      details: JSON.parse(JSON.stringify({ ...action.result, displayText: action.result.content ?? action.result.summary })),
       isError: false,
       timestamp: timestamp + 1,
     },
@@ -662,7 +664,7 @@ async function compileContextSegment(input: Parameters<typeof compileHarnessCont
     {role:'user',content:input.userPrompt,timestamp:Date.now()},
   ]};
   const options = {maxTokens:input.maxTokens,signal:input.signal,toolChoice:'none' as const,
-    apiKey:input.apiKey ?? getEnvApiKey(input.model.provider)};
+    apiKey:input.apiKey ?? await providerApiKey(input.model.provider)};
   const stream = input.stream ? guardedPiStream(input.model,context,options)
     : guardedPiNonStreaming(input.model,context,options,input.proxyUrl);
   const final = await stream.result();
@@ -1202,9 +1204,11 @@ async function runAgentSessionUnlocked(
           await restoreAgentMessagesFromTranscript(projectRoot,sessionId,sessionKind),model,canReadArchives));
     const agent = new Agent({
       beforeToolCall: preserveToolArgumentTypes,
-      initialState: { model, systemPrompt, tools, messages: initialAgentMessages },
-      transformContext: historyWindow,
-      convertToLlm: convertAgentMessagesForModel,
+      initialState: { model, systemPrompt, tools },
+      // Pi owns the leading prompt and tool declarations. The history window
+      // operates only on application messages, including recovered summaries.
+      transformContext: async (messages, signal) => [messages[0]!, ...await historyWindow(messages.slice(1), signal)],
+      convertToLlm: ([system, ...history]) => [system!, ...convertAgentMessagesForModel(history)],
       streamFn: (streamModel, context, options) => {
         // Pi snapshots its tool table per run. Resume with the new Work's actual
         // Profile before another model call, rather than continuing with stale tools.
@@ -1221,11 +1225,12 @@ async function runAgentSessionUnlocked(
           : guardedPiStream(streamModel, context, streamOptions);
       },
       getApiKey: (provider: string) => {
-        if (config.apiKey) return config.apiKey;
-        return getEnvApiKey(provider);
+        if (config.apiKey !== undefined) return config.apiKey;
+        return providerApiKey(provider);
       },
     });
 
+    agent.state.messages = [...agent.state.messages, ...initialAgentMessages];
     cached = {
       activeActions: 0,
       hasDelivery: false,
@@ -1285,7 +1290,7 @@ async function runAgentSessionUnlocked(
   const { agent, historyWindow } = cached;
   historyWindow.beginRequest();
   const compactedHistoryCount = historyWindow.compactedCount();
-  const requestMessageStart = agent.state.messages.length;
+  const requestMessageStart = agent.state.messages.length - 1;
   const attachmentBlock = buildAttachmentUserBlock(config.attachments, language);
   const promptMessage = attachmentBlock ? `${userMessage}${attachmentBlock}` : userMessage;
   const promptImages = attachmentImages(config.attachments);
@@ -1540,7 +1545,7 @@ async function runAgentSessionUnlocked(
   }
 
   // ----- Extract result -----
-  const allMessages = agent.state.messages;
+  const [systemMessage, ...allMessages] = agent.state.messages;
   finalAssistant ??= lastAssistantMessage(allMessages);
   const completion = cached.completedPlayScene !== undefined
     ? { status: "delivered" as const, message: cached.completedPlayScene }
@@ -1552,7 +1557,7 @@ async function runAgentSessionUnlocked(
   // receipt have been written. The original transcript is never truncated.
   if (!errorMessage) {
     const candidate=!config.resumeAction && committedRevision ? historyWindow.captureCommittedTask(allMessages) : undefined;
-    agent.state.messages = historyWindow.releaseCommittedHistory(allMessages);
+    agent.state.messages = [systemMessage!, ...historyWindow.releaseCommittedHistory(allMessages)];
     const checkpoint=historyWindow.checkpoint();
     // Certify the candidate against the authoritative committed log before
     // publishing it. Keep the current response window unchanged; next request
@@ -1590,7 +1595,7 @@ async function runAgentSessionUnlocked(
   const resultMessages = config.historyScope !== "window" && (compactedHistoryCount > 0 || cached.fullHistoryFromDisk)
     ? [...await restoreAgentMessagesFromTranscript(projectRoot, sessionId, sessionKind),
         ...(errorMessage ? allMessages.slice(requestMessageStart) : [])]
-    : (config.historyScope === "window" ? agent.state.messages : allMessages).slice();
+    : config.historyScope === "window" ? agent.state.messages.slice(1) : allMessages;
   return {
     responseText,
     messages: resultMessages,

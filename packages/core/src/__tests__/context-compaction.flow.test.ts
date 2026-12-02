@@ -169,10 +169,10 @@ describe("context assembly mini-flow", () => {
       role:"toolResult",toolCallId:"read",toolName:"workspace__read",isError:false,timestamp:3,
       content:[{type:"text",text:JSON.stringify({status:"success",archivedResult:reference,preview,facts:{kind:"file_read"}})}],
       details:{archivedResult:reference,displayText:preview,hostExecution:{risk:"read",status:"success",artifacts:[]}},
-    } as import("@mariozechner/pi-agent-core").AgentMessage;
+    } satisfies import("@earendil-works/pi-agent-core").AgentMessage;
     const call={role:"assistant",timestamp:2,content:[{type:"toolCall",id:"read",name:"workspace__read",arguments:{path:"evidence.txt"}}]};
     const messages=[{role:"user",content:"Prior evidence. ".repeat(50),timestamp:0},
-      {role:"user",content:"Read evidence.txt",timestamp:1},call,observation] as import("@mariozechner/pi-agent-core").AgentMessage[];
+      {role:"user",content:"Read evidence.txt",timestamp:1},call,observation] as import("@earendil-works/pi-agent-core").AgentMessage[];
     let calls=0;
     const transform=createHarnessContextTransform({projectRoot:"/tmp",work:null,profile:createBuiltInWorkProfileRegistry().require("workspace-default"),
       budgetTokens:1800,compactActiveArchives:true,conversationCompactor:async()=>{calls++;return "Notes";}});

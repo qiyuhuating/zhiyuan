@@ -1,6 +1,6 @@
+import type { SchemaTool } from "../../agent/schema-tool.js";
 import { createBuiltInWorkProfileRegistry } from "../builtin-profiles.js";
-import { Type, type Static } from "@mariozechner/pi-ai";
-import type { AgentTool } from "@mariozechner/pi-agent-core";
+import { Type, type Static } from "@sinclair/typebox";
 import { createHash } from "node:crypto";
 import { validatedArtifactWrites } from "../artifact-validation.js";
 import { assertGenericArtifactEditable } from '../artifact-edit-policy.js';
@@ -17,7 +17,7 @@ const ExportWorkParams = Type.Object({
   expectedRevisionId: Type.Optional(Type.String({ description: "Require this current revision, for example the version just reviewed." })),
 });
 
-export function createExportWorkTool(projectRoot: string, workId: string): AgentTool<typeof ExportWorkParams> & { readonly artifactsCommitted: true } {
+export function createExportWorkTool(projectRoot: string, workId: string): SchemaTool<typeof ExportWorkParams> & { readonly artifactsCommitted: true } {
   return {
     artifactsCommitted: true,
     name: "export_work", label: "Export current manuscript",
@@ -58,7 +58,7 @@ const ReplaceWorkArtifactParams = Type.Object({
 export function createReplaceWorkArtifactTool(
   projectRoot: string,
   workId: string,
-): AgentTool<typeof ReplaceWorkArtifactParams> & { readonly artifactsCommitted: true } {
+): SchemaTool<typeof ReplaceWorkArtifactParams> & { readonly artifactsCommitted: true } {
   return {
     artifactsCommitted: true,
     name: "replace_work_artifact",
@@ -116,7 +116,7 @@ const AdoptWorkRevisionParams = Type.Object({
   expectedCurrentRevisionId: Type.Union([Type.String(), Type.Null()]),
 });
 
-export function createAdoptWorkRevisionTool(projectRoot: string, workId: string): AgentTool<typeof AdoptWorkRevisionParams> & { readonly artifactsCommitted: true } {
+export function createAdoptWorkRevisionTool(projectRoot: string, workId: string): SchemaTool<typeof AdoptWorkRevisionParams> & { readonly artifactsCommitted: true } {
   return {
     artifactsCommitted: true,
     name: "adopt_work_revision", label: "Adopt work revision",

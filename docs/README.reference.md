@@ -738,7 +738,7 @@ node benchmarks/cli-startup-replay.mjs ../inkos ../inkos-v2
 
 - 普通会话事件追加仅缓存文件身份与 nextSeq、lastCommittedSeq、hasSessionCreated（至多 128 个条目），无需反复解析全量历史；文件变更时重新读取，检测到追加前的外部冲突则拒绝操作。依赖历史授权判断的调用仍走完整事件接口；进程内追加队列结束即释放。该机制未引入跨进程互斥，不能保证独立进程同时写同一日志的事务隔离。
 - 空闲 Agent 按最后使用时间淘汰，最多保留 16 个空闲会话、单会话至多 512 条消息、合计 32 MiB 的磁盘日志大小预算。日志大小是序列化历史量代理，不是进程堆的硬限制；活跃任务和完整历史均不截断。淘汰时释放 episode SQLite 连接，下次从已提交记录恢复。
-- Pi AI 0.67.1 已经懒加载各供应商 SDK，不重复造加载器。Agent/Interact 的帮助路径不初始化 Core；管线的 Architect、Radar、Reviser、StateValidator、StyleGuide 实现在使用时导入。结构化流式任务在显式输出预算至多 2048 且模型非推理时使用 120s 首事件/90s 空闲超时，其余使用 300s/180s；环境覆盖及非流式请求总超时保留。
+- Pi AI 1.7.0 按请求协议延迟加载供应商 SDK。Agent/Interact 的帮助路径不初始化 Core；管线的 Architect、Radar、Reviser、StateValidator、StyleGuide 实现在使用时导入。结构化流式任务在显式输出预算至多 2048 且模型非推理时使用 120s 首事件/90s 空闲超时，其余使用 300s/180s；环境覆盖及非流式请求总超时保留。
 - `ingest_material` 支持 DOCX 正文及表格和 XLSX 工作表、坐标、共享字符串、布尔值及公式缓存的文本提取；不会执行公式。使用现有 JSZip 和锁文件中已存在的 fast-xml-parser 5.5.8（本轮新增直接依赖），按需加载。压缩输入仍遵循 18 MiB 素材限制，Office XML 解压总量最多 32 MiB、提取文本最多 8 Mi 字符，拒绝 DTD/实体声明。暂不支持完整原版式编辑、旧二进制 DOC/XLS、扫描 OCR 或 DOCX 翻译专用入口。
 
 本轮日志基准：预置 1000 条约 2.91 MB 事件，再追加 100 条，交替六轮/版本，原版中位数 1888.188 ms，本轮 72.147 ms（26.2 倍）；最终 1100 条事件逐项一致。
@@ -948,7 +948,7 @@ node benchmarks/verified-window-replay.mjs
 
 ## 致谢
 
-InkOS 的 agent 运行时构建在 [pi](https://github.com/badlogic/pi-mono)（`@mariozechner/pi-ai` 与 `@mariozechner/pi-agent-core`，作者 Mario Zechner）之上。感谢 pi 提供的扎实底座。
+InkOS 的 agent 运行时构建在 [pi](https://github.com/earendil-works/pi)（`@earendil-works/pi-ai` 与 `@earendil-works/pi-agent-core`，作者 Mario Zechner）之上。感谢 pi 提供的扎实底座。
 
 本开源项目已链接并认可 [LINUX DO](https://linux.do/) 社区，感谢社区成员的反馈、测试与讨论。
 

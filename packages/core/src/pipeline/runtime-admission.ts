@@ -55,9 +55,19 @@ export class RuntimeAdmissionQueue {
         reject(input.signal.reason);
         this.schedule();
       }};
-      const index = lane.findIndex(other => other.deadline > job.deadline);
-      if (index < 0) lane.push(job);
-      else lane.splice(index, 0, job);
+      // Monotonic deadlines append in O(1). Insert after ties to preserve FIFO.
+      if (!lane.length || lane[lane.length - 1]!.deadline <= job.deadline) {
+        lane.push(job);
+      } else {
+        let low = 0;
+        let high = lane.length - 1;
+        while (low < high) {
+          const mid = (low + high) >>> 1;
+          if (lane[mid]!.deadline <= job.deadline) low = mid + 1;
+          else high = mid;
+        }
+        lane.splice(low, 0, job);
+      }
       this.pending++;
       input.signal.addEventListener("abort", job.cancel, { once: true });
       this.schedule();

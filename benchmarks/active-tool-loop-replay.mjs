@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {createServer} from "node:http";
 import {once} from "node:events";
 import {mkdtemp,mkdir,writeFile,rm} from "node:fs/promises";
@@ -40,7 +41,10 @@ if(process.argv[2]==="worker"){
   const diskResultBytes=Buffer.byteLength(JSON.stringify(raw));
   assert.ok(raw.every(m=>m.content[0].type==="text"&&("preview" in JSON.parse(m.content[0].text)||"text" in JSON.parse(m.content[0].text))));
   assert.ok(scope==="window"?liveResultBytes<diskResultBytes/2:liveResultBytes===diskResultBytes);
-  const output={scope,elapsedMs,liveMessages,liveResultBytes,diskResultBytes,liveHeapMiB,liveRssMiB,peakRssMiB:process.resourceUsage().maxRSS/1024};
+  // Pi 1.7 records wall-clock tool duration. Compare persisted evidence across
+  // runs independently of timestamps and duration digit counts.
+  const evidenceHash=createHash("sha256").update(JSON.stringify(raw.map(({timestamp,durationMs,...evidence})=>evidence))).digest("hex");
+  const output={scope,evidenceHash,elapsedMs,liveMessages,liveResultBytes,diskResultBytes,liveHeapMiB,liveRssMiB,peakRssMiB:process.resourceUsage().maxRSS/1024};
   evictAgentCache(sessionId);
   console.log(JSON.stringify(output));
 }else{
@@ -80,7 +84,7 @@ if(process.argv[2]==="worker"){
       assert.equal(mainCalls,count+1);
       samples.push({...JSON.parse(stdout.trim()),requests,summaryCalls,summaryBytes,requestBytes});
     }
-    assert.equal(samples[0].diskResultBytes,samples[1].diskResultBytes);
+    assert.ok(samples.every(sample=>sample.evidenceHash===samples[0].evidenceHash));
     console.log(JSON.stringify(samples,null,2));
   }finally{
     server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await rm(root,{recursive:true,force:true});

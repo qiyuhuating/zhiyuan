@@ -1,5 +1,5 @@
 import { compactArchivedText } from "../agent/archived-observation.js";
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { readTranscriptEvents } from "./session-transcript.js";
 import {
   BookSessionSchema,
@@ -10,7 +10,7 @@ import {
 } from "./session.js";
 import type { MessageEvent, SessionKind, TranscriptEvent } from "./session-transcript-schema.js";
 
-function isObject(value: unknown): value is Record<string, unknown> {
+function isObject<T>(value: T): value is T & Record<string, unknown> {
   return !!value && typeof value === "object";
 }
 

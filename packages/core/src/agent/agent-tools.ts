@@ -1,6 +1,7 @@
+import type { SchemaTool } from "./schema-tool.js";
 import { createBuiltInWorkProfileRegistry } from "../harness/builtin-profiles.js";
-import { Type, type Static } from "@mariozechner/pi-ai";
-import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@mariozechner/pi-agent-core";
+import { Type, type Static } from "@sinclair/typebox";
+import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { PipelineRunner } from "../pipeline/runner.js";
 import { defaultChapterLength } from "../utils/length-metrics.js";
 import { mkdir, readFile, writeFile, readdir, rm, stat } from "node:fs/promises";
@@ -765,7 +766,7 @@ const ResearchWebParams = Type.Object({
 
 type ResearchWebParamsType = Static<typeof ResearchWebParams>;
 
-export function createResearchWebTool(projectRoot: string): AgentTool<typeof ResearchWebParams> {
+export function createResearchWebTool(projectRoot: string): SchemaTool<typeof ResearchWebParams> {
   return {
     name: "research_web",
     description:
@@ -854,7 +855,7 @@ const IngestMaterialParams = Type.Object({
 
 type IngestMaterialParamsType = Static<typeof IngestMaterialParams>;
 
-export function createIngestMaterialTool(projectRoot: string): AgentTool<typeof IngestMaterialParams> {
+export function createIngestMaterialTool(projectRoot: string): SchemaTool<typeof IngestMaterialParams> {
   return {
     name: "ingest_material",
     description:
@@ -916,7 +917,7 @@ const RetrieveMaterialParams = Type.Object({
 
 type RetrieveMaterialParamsType = Static<typeof RetrieveMaterialParams>;
 
-export function createRetrieveMaterialTool(projectRoot: string): AgentTool<typeof RetrieveMaterialParams> {
+export function createRetrieveMaterialTool(projectRoot: string): SchemaTool<typeof RetrieveMaterialParams> {
   return {
     name: "retrieve_material",
     description:
@@ -1017,7 +1018,7 @@ type ManageBookReferenceParamsType = Static<typeof ManageBookReferenceParams>;
 export function createManageBookReferenceTool(
   projectRoot: string,
   activeBookId: string,
-): AgentTool<typeof ManageBookReferenceParams> {
+): SchemaTool<typeof ManageBookReferenceParams> {
   const bookId = assertSafeBookId(activeBookId, "manage_book_reference.bookId");
   return {
     name: "manage_book_reference",
@@ -1136,7 +1137,7 @@ export function createImportChaptersTool(
   activeBookId: string | null,
   projectRoot: string,
   options: SkillAwareProductionOptions = {},
-): AgentTool<typeof ImportChaptersParams> {
+): SchemaTool<typeof ImportChaptersParams> {
   return {
     name: "import_chapters",
     description:
@@ -1234,7 +1235,7 @@ const ImportCanonParams = Type.Object({
 export function createImportCanonTool(
   pipeline: PipelineRunner,
   activeBookId: string,
-): AgentTool<typeof ImportCanonParams> {
+): SchemaTool<typeof ImportCanonParams> {
   const bookId = assertSafeBookId(activeBookId, "import_canon.bookId");
   return {
     name: "import_canon",
@@ -1272,7 +1273,7 @@ export function createRefreshFanficCanonTool(
   projectRoot: string,
   activeBookId: string,
   options: SkillAwareProductionOptions = {},
-): AgentTool<typeof RefreshFanficCanonParams> {
+): SchemaTool<typeof RefreshFanficCanonParams> {
   const bookId = assertSafeBookId(activeBookId, "refresh_fanfic_canon.bookId");
   return {
     name: "refresh_fanfic_canon",
@@ -1330,7 +1331,7 @@ export function createFanficBookTool(
   pipeline: PipelineRunner,
   projectRoot: string,
   options: SkillAwareProductionOptions = {},
-): AgentTool<typeof FanficCreateParams> {
+): SchemaTool<typeof FanficCreateParams> {
   return {
     name: "fanfic_create",
     description: "Create a fanfiction Work from an exact registered source or author-supplied material. Use source for existing Works; do not summarize them into sourceText.",
@@ -1398,7 +1399,7 @@ export function createSpinoffBookTool(
   pipeline: PipelineRunner,
   projectRoot: string,
   options: SkillAwareProductionOptions = {},
-): AgentTool<typeof SpinoffCreateParams> {
+): SchemaTool<typeof SpinoffCreateParams> {
   return {
     name: "spinoff_create",
     description: "Create a standalone side story that inherits canon from an existing InkOS parent book.",
@@ -1469,7 +1470,7 @@ export function createImitationBookTool(
   pipeline: PipelineRunner,
   projectRoot: string,
   options: SkillAwareProductionOptions = {},
-): AgentTool<typeof ImitationCreateParams> {
+): SchemaTool<typeof ImitationCreateParams> {
   return {
     name: "imitation_create",
     description: "Create an original InkOS book and derive its prose style guide from supplied reference writing.",
@@ -1538,7 +1539,7 @@ export function createContinuationImportTool(
   activeBookId: string | null,
   projectRoot: string,
   options: SkillAwareProductionOptions = {},
-): AgentTool<typeof ContinuationImportParams> {
+): SchemaTool<typeof ContinuationImportParams> {
   return {
     name: "continuation_import",
     description: "Import an uploaded novel into an existing or newly created InkOS book, rebuild story state, and prepare it for continuation.",
@@ -1716,7 +1717,7 @@ export function createShortFictionRunTool(
     readonly language?: "zh" | "en";
     readonly activeWorkId?: string;
   } & SkillAwareProductionOptions = {},
-): AgentTool<typeof ShortFictionRunParams> {
+): SchemaTool<typeof ShortFictionRunParams> {
   return {
     name: "short_fiction_run",
     description:
@@ -1876,7 +1877,7 @@ export function createScriptCreationTool(
     readonly actionPayload?: ActionPayload;
     readonly language?: "zh" | "en";
   } & SkillAwareProductionOptions = {},
-): AgentTool<typeof ScriptCreateParams> {
+): SchemaTool<typeof ScriptCreateParams> {
   return {
     name: "script_create",
     description:
@@ -1968,7 +1969,7 @@ export function createStoryboardCreationTool(
     readonly actionPayload?: ActionPayload;
     readonly language?: "zh" | "en";
   } & SkillAwareProductionOptions = {},
-): AgentTool<typeof StoryboardCreateParams> {
+): SchemaTool<typeof StoryboardCreateParams> {
   return {
     name: "storyboard_create",
     description:
@@ -2067,7 +2068,7 @@ export function createInteractiveFilmCreationTool(
     readonly actionPayload?: ActionPayload;
     readonly language?: "zh" | "en";
   } & SkillAwareProductionOptions = {},
-): AgentTool<typeof InteractiveFilmCreateParams> {
+): SchemaTool<typeof InteractiveFilmCreateParams> {
   return {
     name: "interactive_film_create",
     description:
@@ -2157,7 +2158,7 @@ type GenerateCoverParamsType = Static<typeof GenerateCoverParams>;
 export function createGenerateCoverTool(
   projectRoot: string,
   options: { readonly actionPayload?: ActionPayload; readonly activeWorkId?: string } = {},
-): AgentTool<typeof GenerateCoverParams> & { readonly artifactsCommitted: true } {
+): SchemaTool<typeof GenerateCoverParams> & { readonly artifactsCommitted: true } {
   return {
     artifactsCommitted: true,
     name: "generate_cover",
@@ -2249,7 +2250,7 @@ export function createPlayStartTool(
   sessionId: string,
   playMode?: "open" | "guided",
   options: PlayStartToolOptions = {},
-): AgentTool<typeof PlayStartParams> {
+): SchemaTool<typeof PlayStartParams> {
   return {
     name: "play_start",
     description:
@@ -2547,7 +2548,7 @@ export function createPlayEditTool(
   projectRoot: string,
   sessionId: string,
   language: "zh" | "en" = "zh",
-): AgentTool<typeof PlayEditParams> {
+): SchemaTool<typeof PlayEditParams> {
   return {
     name: "play_edit",
     description:
@@ -2666,7 +2667,7 @@ export function createPlayStepTool(
   projectRoot: string,
   sessionId: string,
   options: PlayStepToolOptions = {},
-): AgentTool<typeof PlayStepParams> {
+): SchemaTool<typeof PlayStepParams> {
   return {
     name: "play_step",
     description:
@@ -2761,7 +2762,7 @@ export function createPlayReviseTool(
   projectRoot: string,
   sessionId: string,
   options: PlayReviseToolOptions = {},
-): AgentTool<typeof PlayReviseParams> {
+): SchemaTool<typeof PlayReviseParams> {
   return {
     name: "play_revise",
     description:
@@ -2966,7 +2967,7 @@ const DeleteLatestChapterParams = Type.Object({
 export function createDeleteLatestChapterTool(
   projectRoot: string,
   activeBookId: string | null,
-): AgentTool<typeof DeleteLatestChapterParams> {
+): SchemaTool<typeof DeleteLatestChapterParams> {
   return {
     name: "delete_latest_chapter",
     description:
@@ -3009,7 +3010,7 @@ export function createResyncChapterStateTool(
   pipeline: PipelineRunner,
   activeBookId: string | null,
   options: SkillAwareProductionOptions & { readonly language?: "zh" | "en" } = {},
-): AgentTool<typeof ResyncChapterStateParams> {
+): SchemaTool<typeof ResyncChapterStateParams> {
   return {
     name: "resync_chapter_state",
     description:
@@ -3090,7 +3091,7 @@ function resolveReadPath(readRoot: string, requestedPath: string, options: ReadT
 export function createReadTool(
   projectRoot: string,
   options: ReadToolOptions = {},
-): AgentTool<typeof ReadParams> {
+): SchemaTool<typeof ReadParams> {
   const readRoot = options.scope === "project" ? projectRoot : join(projectRoot, "works");
   const description = options.allowSystemPaths
     ? "Read a file. Relative paths resolve under works/; absolute paths read from the system filesystem."
@@ -3157,7 +3158,7 @@ const ListWorksParams = Type.Object({
   })),
 });
 
-export function createListWorksTool(projectRoot: string): AgentTool<typeof ListWorksParams> {
+export function createListWorksTool(projectRoot: string): SchemaTool<typeof ListWorksParams> {
   return {
     name: "list_works",
     description:
@@ -3186,7 +3187,7 @@ const InspectWorkParams = Type.Object({
   workId: Type.String({ description: "Exact Work ID returned by workspace__list_works." }),
 });
 
-export function createInspectWorkTool(projectRoot: string): AgentTool<typeof InspectWorkParams> {
+export function createInspectWorkTool(projectRoot: string): SchemaTool<typeof InspectWorkParams> {
   return {
     name: "inspect_work",
     description:
@@ -3234,7 +3235,7 @@ const GrepParams = Type.Object({
   pattern: Type.String({ description: "Search pattern (plain text or regex)" }),
 });
 
-export function createGrepTool(projectRoot: string): AgentTool<typeof GrepParams> {
+export function createGrepTool(projectRoot: string): SchemaTool<typeof GrepParams> {
   const worksRoot = join(projectRoot, "works");
 
   return {
@@ -3305,7 +3306,7 @@ const LsParams = Type.Object({
   ),
 });
 
-export function createLsTool(projectRoot: string): AgentTool<typeof LsParams> {
+export function createLsTool(projectRoot: string): SchemaTool<typeof LsParams> {
   const worksRoot = join(projectRoot, "works");
 
   return {

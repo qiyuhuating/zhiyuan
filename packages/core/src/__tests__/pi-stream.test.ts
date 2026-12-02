@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Context, Model } from "@mariozechner/pi-ai";
+import type { Context, Model } from "@earendil-works/pi-ai";
 import { Type } from "@sinclair/typebox";
 import { guardedPiNonStreaming } from "../agent/pi-stream.js";
 import { createLLMClient } from "../llm/provider.js";
@@ -102,7 +102,7 @@ describe("guardedPiNonStreaming", () => {
     const sessionId="live-archive";
     const config={projectRoot:root,sessionId,bookId:null,workId:null,profileId:"workspace-default",
       sessionKind:"chat" as const,language:"en",model,apiKey:"fixture",stream:false,pipeline:{} as never};
-    const delivered:import("@mariozechner/pi-agent-core").AgentMessage[]=[];
+    const delivered:import("@earendil-works/pi-agent-core").AgentMessage[]=[];
     let calls=0,archiveId="",pageHash="";
     const response=(name:string,args:unknown,id:string)=>new Response(JSON.stringify({choices:[{
       finish_reason:"tool_calls",message:{tool_calls:[{id,type:"function",function:{name,arguments:JSON.stringify(args)}}]},
@@ -144,7 +144,7 @@ describe("guardedPiNonStreaming", () => {
       expect(result.errorMessage).toBeUndefined();
       expect(result.responseText).toBe("Completed reads.");
       expect(calls).toBe(4);
-      const read=(messages:readonly import("@mariozechner/pi-agent-core").AgentMessage[],id:string)=>{
+      const read=(messages:readonly import("@earendil-works/pi-agent-core").AgentMessage[],id:string)=>{
         const message=messages.find(item=>item.role==="toolResult"&&item.toolCallId===id);
         if(message?.role!=="toolResult"||message.content[0]?.type!=="text")throw Error("Missing observation "+id);
         return JSON.parse(message.content[0].text);
@@ -154,7 +154,7 @@ describe("guardedPiNonStreaming", () => {
       expect(read(result.messages,"first-read").preview).toBeUndefined();
       expect(read(result.messages,"first-page").archivedPage.contentHash).toBe(pageHash);
       const events=await readTranscriptEvents(root,sessionId);
-      const originals=events.filter(event=>event.type==="message").map(event=>event.message as import("@mariozechner/pi-agent-core").AgentMessage);
+      const originals=events.filter(event=>event.type==="message").map(event=>event.message as import("@earendil-works/pi-agent-core").AgentMessage);
       expect(read(originals,"first-read")).toEqual(read(delivered,"first-read"));
       expect(read(originals,"first-page")).toEqual(read(delivered,"first-page"));
       fetchWithProxyMock.mockImplementation(async()=>finishResponse("answered","Continued."));
@@ -169,7 +169,7 @@ describe("guardedPiNonStreaming", () => {
   it("pages medium read observations and releases only persisted old payloads", async () => {
     const root=await mkdtemp(join(tmpdir(),"inkos-medium-window-"));
     const sessionId="medium-window";
-    const delivered:import("@mariozechner/pi-agent-core").AgentMessage[]=[];
+    const delivered:import("@earendil-works/pi-agent-core").AgentMessage[]=[];
     let calls=0, archiveId="", exactText="";
     const response=(name:string,args:unknown,id:string)=>new Response(JSON.stringify({choices:[{
       finish_reason:"tool_calls",message:{tool_calls:[{id,type:"function",function:{name,arguments:JSON.stringify(args)}}]},
@@ -210,7 +210,7 @@ describe("guardedPiNonStreaming", () => {
       expect(result.errorMessage).toBeUndefined();
       expect(result.responseText).toBe("Medium evidence recovered.");
       expect(calls).toBe(4);
-      const message=(records:readonly import("@mariozechner/pi-agent-core").AgentMessage[],id:string)=>{
+      const message=(records:readonly import("@earendil-works/pi-agent-core").AgentMessage[],id:string)=>{
         const value=records.find(m=>m.role==="toolResult"&&m.toolCallId===id);
         if(value?.role!=="toolResult"||value.content[0]?.type!=="text")throw Error("Missing result "+id);
         return value;
@@ -220,7 +220,7 @@ describe("guardedPiNonStreaming", () => {
       expect(JSON.stringify(retired.content)).not.toContain("MEDIUM-END");
       expect(JSON.stringify(retired).length).toBeLessThan(JSON.stringify(original).length/2);
       const events=await readTranscriptEvents(root,sessionId);
-      const raw=events.filter(event=>event.type==="message").map(event=>event.message as import("@mariozechner/pi-agent-core").AgentMessage);
+      const raw=events.filter(event=>event.type==="message").map(event=>event.message as import("@earendil-works/pi-agent-core").AgentMessage);
       expect(message(raw,"medium-one").content).toEqual(original.content);
       const {adaptRestoredAgentMessagesForModel}=await import("../interaction/session-transcript-restore.js");
       expect(adaptRestoredAgentMessagesForModel([retired],{},true)).toEqual(adaptRestoredAgentMessagesForModel([original],{},true));

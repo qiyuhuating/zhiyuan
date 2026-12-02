@@ -1,5 +1,6 @@
-import { Type, type Static } from "@mariozechner/pi-ai";
-import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@mariozechner/pi-agent-core";
+import type { SchemaTool } from "../../agent/schema-tool.js";
+import { Type, type Static } from "@sinclair/typebox";
+import type { AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { PipelineRunner } from "../../pipeline/runner.js";
 import type { ActionPayload } from "../../interaction/action-envelope.js";
 import type { ReviseMode } from "../../agents/reviser.js";
@@ -112,7 +113,7 @@ function progress(onUpdate: AgentToolUpdateCallback | undefined, message: string
 export function createBookFoundationTool(
   pipeline: PipelineRunner,
   options: LongformToolOptions = {},
-): AgentTool<typeof BookCreateParams> {
+): SchemaTool<typeof BookCreateParams> {
   return {
     name: "create_book",
     label: "Create long-form Work",
@@ -172,7 +173,7 @@ export function createFoundationRevisionTool(
   pipeline: PipelineRunner,
   activeBookId: string,
   options: LongformToolOptions = {},
-): AgentTool<typeof FoundationRevisionParams> {
+): SchemaTool<typeof FoundationRevisionParams> {
   return {
     name: "revise_foundation",
     label: "Revise foundation",
@@ -196,7 +197,7 @@ export function createWriteChaptersTool(
   pipeline: PipelineRunner,
   activeBookId: string | null,
   options: LongformToolOptions = {},
-): AgentTool<typeof WriteChaptersParams> {
+): SchemaTool<typeof WriteChaptersParams> {
   return {
     name: "write_chapters",
     label: "Write chapters",
@@ -259,7 +260,7 @@ const CharacterSimulationParams=Type.Object({
   privateContext:Type.Optional(Type.String({description:"Only this character's own motives, feelings, relationships and constraints, when established."})),
 },{additionalProperties:false});
 
-export function createCharacterSimulationTool(pipeline:PipelineRunner,activeBookId:string,options:LongformToolOptions={}):AgentTool<typeof CharacterSimulationParams>{
+export function createCharacterSimulationTool(pipeline:PipelineRunner,activeBookId:string,options:LongformToolOptions={}):SchemaTool<typeof CharacterSimulationParams>{
   return {
     name:"simulate_character",
     label:"Explore character response",
@@ -276,7 +277,7 @@ export function createReviewChapterTool(
   pipeline: PipelineRunner,
   activeBookId: string,
   options: LongformToolOptions = {},
-): AgentTool<typeof ReviewChapterParams> {
+): SchemaTool<typeof ReviewChapterParams> {
   return {
     name: "review_chapter",
     label: "Review chapter",
@@ -317,7 +318,7 @@ export function createReviseChapterTool(
   pipeline: PipelineRunner,
   activeBookId: string,
   options: LongformToolOptions = {},
-): AgentTool<typeof ReviseChapterParams> {
+): SchemaTool<typeof ReviseChapterParams> {
   return {
     name: "revise_chapter",
     label: "Revise chapter",
@@ -357,7 +358,7 @@ export function createGenerateStyleGuideTool(
   pipeline: PipelineRunner,
   activeBookId: string,
   options: LongformToolOptions = {},
-): AgentTool<typeof StyleGuideParams> {
+): SchemaTool<typeof StyleGuideParams> {
   return {
     name: "generate_style_guide",
     label: "Generate style guide",

@@ -1,11 +1,12 @@
-import type { BeforeToolCallContext } from "@mariozechner/pi-agent-core";
+import type { BeforeToolCallContext } from "@earendil-works/pi-agent-core";
 import { Value } from "@sinclair/typebox/value";
 import type { TSchema } from "@sinclair/typebox";
 import { decodeStructuredFields } from "./structured-arguments.js";
 
 /** Bounded repair facts from the declared schema, without echoing submitted prose. */
 export function toolArgumentIssues(schema: TSchema, value: unknown) {
-  return [...Value.Errors(schema, value)].slice(0, 16).map(({path,type,message,schema: failed}) => {
+  const issues = [];
+  for (const {path, type, message, schema: failed} of Value.Errors(schema, value)) {
     const branches = failed.anyOf as Array<Record<string, unknown>> | undefined;
     const choices: unknown[] | undefined = Array.isArray(failed.enum) ? failed.enum
       : branches?.every(branch => Object.hasOwn(branch, "const")) ? branches.map(branch => branch.const)
@@ -13,8 +14,10 @@ export function toolArgumentIssues(schema: TSchema, value: unknown) {
     const allowedValues = choices && choices.length <= 32
       && choices.every(choice => choice === null || ["string", "number", "boolean"].includes(typeof choice))
       && JSON.stringify(choices).length <= 1024 ? choices : undefined;
-    return {path,type,message,...(allowedValues ? {allowedValues} : {})};
-  });
+    issues.push({path,type,message,...(allowedValues ? {allowedValues} : {})});
+    if (issues.length === 16) break;
+  }
+  return issues;
 }
 
 /**

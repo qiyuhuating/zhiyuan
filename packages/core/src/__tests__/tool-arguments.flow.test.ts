@@ -1,8 +1,8 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Agent } from "@mariozechner/pi-agent-core";
-import { createAssistantMessageEventStream, type AssistantMessage, type ToolCall } from "@mariozechner/pi-ai";
+import { Agent } from "@earendil-works/pi-agent-core";
+import { createAssistantMessageEventStream, type AssistantMessage, type ToolCall } from "@earendil-works/pi-ai";
 import { expect, it } from "vitest";
 import { preserveToolArgumentTypes } from "../agent/tool-arguments.js";
 import { createAddVariableTool, createConnectChoiceTool, createSetWorldAnchorTool } from "../agent/film-authoring-tools.js";

@@ -1,6 +1,6 @@
+import type { SchemaTool } from "../../agent/schema-tool.js";
 import { numberReviewSource } from "../../models/observation.js";
 import { Type } from "@sinclair/typebox";
-import type { AgentTool } from "@mariozechner/pi-agent-core";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { PipelineRunner } from "../../pipeline/runner.js";
@@ -38,7 +38,7 @@ const DeliveryParameters = Type.Object({
 }, {additionalProperties: false});
 
 /** A requested review/export pair shares one pinned revision and one action receipt. */
-export function createDeliverWorkArtifactTool(pipeline: PipelineRunner, root: string, workId: string): AgentTool<typeof DeliveryParameters> & { readonly artifactsCommitted: true } {
+export function createDeliverWorkArtifactTool(pipeline: PipelineRunner, root: string, workId: string): SchemaTool<typeof DeliveryParameters> & { readonly artifactsCommitted: true } {
   const reviewTool = createArtifactMethodTools(pipeline, root, workId)[0]!;
   const exportTool = createExportWorkTool(root, workId);
   return {
@@ -131,7 +131,7 @@ class ArtifactWorker extends BaseAgent {
   }
 }
 
-export function createArtifactMethodTools(pipeline: PipelineRunner, root: string, workId: string): Array<AgentTool<typeof Parameters> & { readonly artifactsCommitted: true }> {
+export function createArtifactMethodTools(pipeline: PipelineRunner, root: string, workId: string): Array<SchemaTool<typeof Parameters> & { readonly artifactsCommitted: true }> {
   return (["review", "revise"] as const).map(mode => ({
     artifactsCommitted: true,
     name: `${mode}_work_artifact`, label: `${mode} work artifact`, parameters: Parameters,

@@ -4,8 +4,8 @@ import type { LLMConfig } from "../models/project.js";
 import {
   streamSimple as piStreamSimple,
   completeSimple as piCompleteSimple,
-  createAssistantMessageEventStream,
-} from "@mariozechner/pi-ai";
+} from "./pi-runtime.js";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type {
   Api as PiApi,
   Model as PiModel,
@@ -13,7 +13,7 @@ import type {
   AssistantMessage,
   AssistantMessageEvent,
   AssistantMessageEventStream,
-} from "@mariozechner/pi-ai";
+} from "@earendil-works/pi-ai";
 import { resolveServicePreset } from "./service-presets.js";
 import { getEndpoint } from "./providers/index.js";
 import { lookupModel } from "./providers/lookup.js";
@@ -594,6 +594,11 @@ export function estimatePiContextTokens(context: PiContext): number {
   let total = estimateTextTokens(context.systemPrompt ?? "");
   for (const message of context.messages) {
     total += estimateTextTokens(message.role);
+    if (message.role === "system") {
+      if (message.toolsAdded) total += estimateJsonTokens(message.toolsAdded);
+      if (message.toolsRemoved) total += estimateJsonTokens(message.toolsRemoved);
+      if (message.sections) total += estimateJsonTokens(message.sections);
+    }
     if (message.role === "assistant") {
       total += estimatePiContentTokens(message.content);
       total += estimateTextTokens(message.model ?? "");

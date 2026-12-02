@@ -1,5 +1,5 @@
+import type { SchemaTool } from "../../agent/schema-tool.js";
 import { Type } from "@sinclair/typebox";
-import type { AgentTool } from "@mariozechner/pi-agent-core";
 import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import { loadStoryGraph } from "../../interactive-film/graph-store.js";
@@ -23,7 +23,7 @@ export function inspectFilmGraph(graph: StoryGraph, requirements?: FilmRequireme
     nodes:graph.nodes.map(node=>({id:node.id,type:node.type,choiceCount:node.choices.length,hasScene:!!node.sceneDesc.trim()}))};
 }
 
-export function createSetFilmRequirementsTool(root:string,workId:string):AgentTool<typeof FilmRequirementsSchema>{
+export function createSetFilmRequirementsTool(root:string,workId:string):SchemaTool<typeof FilmRequirementsSchema>{
   return{name:'set_film_requirements',label:'Set confirmed film requirements',parameters:FilmRequirementsSchema,
     description:'Persist the exact numeric and variable constraints the user requested, before authoring or validation. Omit constraints the user has not specified. Updates preserve other saved constraints.',
     execute:async(_id,params)=>{const requirements={...await readFilmRequirements(root,workId),...params};const path=`works/${workId}/source/delivery-requirements.json`;
@@ -39,7 +39,7 @@ async function requireGraph(root:string,workId:string) {
   if(!graph)throw Object.assign(new Error('Create the story graph first'),{code:'STORY_GRAPH_REQUIRED'});
   return graph;
 }
-export function createInspectFilmTool(root:string,workId:string):AgentTool<typeof Inspect> {
+export function createInspectFilmTool(root:string,workId:string):SchemaTool<typeof Inspect> {
   return {name:'inspect_story_graph',label:'Inspect story graph',parameters:Inspect,
     description:'Read actual node and ending counts, structural validation and bounded runtime path witnesses. Optional image hints do not authorize image generation.',
     execute:async()=>{
@@ -48,7 +48,7 @@ export function createInspectFilmTool(root:string,workId:string):AgentTool<typeo
       return {content:[{type:'text',text:JSON.stringify(result)}],details:result};
     }};
 }
-export function createExportFilmTool(root:string,workId:string):AgentTool<typeof Export> {
+export function createExportFilmTool(root:string,workId:string):SchemaTool<typeof Export> {
   return {name:'export_interactive_film',label:'Export interactive film',parameters:Export,
     description:'Persist the current graph as a playable HTML file, JSON, or Ink. Return the real export path and local preview URL.',
     execute:async(_id,params)=>{
