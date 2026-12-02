@@ -948,7 +948,7 @@ node benchmarks/verified-window-replay.mjs
 
 ## 致谢
 
-InkOS 的 agent 运行时构建在 [pi](https://github.com/badlogic/pi-mono)（`@mariozechner/pi-ai` 与 `@mariozechner/pi-agent-core`，作者 Mario Zechner）之上。感谢 pi 提供的扎实底座。
+InkOS 的 agent 运行时构建在 [pi](https://github.com/badlogic/pi-mono)（`@earendil-works/pi-ai` 与 `@earendil-works/pi-agent-core`，作者 Mario Zechner）之上。感谢 pi 提供的扎实底座。
 
 本开源项目已链接并认可 [LINUX DO](https://linux.do/) 社区，感谢社区成员的反馈、测试与讨论。
 
