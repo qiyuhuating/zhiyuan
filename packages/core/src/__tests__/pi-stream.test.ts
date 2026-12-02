@@ -1069,3 +1069,18 @@ it("encodes the exact OpenAI request bytes including Unicode and certified messa
   expect(encodeOpenAIChatRequest(fields,context)).toEqual(expected);
   expect(encodeOpenAIChatRequest(fields,context)).toEqual(expected);
 });
+
+it("memoizes detached tool declarations without hiding executable schema changes",async()=>{
+  const {getToolStateChanges}=await import("@earendil-works/pi-ai");
+  const {AuditMessageProjection}=await import("../harness/audit-message-projection.js");
+  const declaration={name:"read",description:"Read",parameters:Type.Object({path:Type.String()})};
+  const detached=JSON.parse(JSON.stringify(declaration)) as typeof declaration;
+  Object.defineProperty(detached,Symbol.for("zhiyuan.immutableToolDeclaration"),{value:true});
+  const certified=new AuditMessageProjection().adopt(detached);
+  expect(getToolStateChanges([certified],[declaration])).toEqual({toolsAdded:[],toolsRemoved:[]});
+  const changed={...declaration,parameters:Type.Object({path:Type.String({minLength:2})})};
+  const changes=getToolStateChanges([certified],[changed]);
+  expect(changes.toolsRemoved).toEqual([{name:"read"}]);
+  expect(changes.toolsAdded).toHaveLength(1);
+  expect(changes.toolsAdded[0]!.parameters).toEqual(JSON.parse(JSON.stringify(changed.parameters)));
+});

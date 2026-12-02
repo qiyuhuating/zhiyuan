@@ -163,6 +163,11 @@ it("commits complete message references with exact JSON and invalidates retired 
       expect(next).not.toBe(first);
       await store.appendAsync({...event,payload:{context:{messages:[next]}}});
       expect(store.listEvents("episode","model-call-started").map(e=>(e.payload.context as {messages:unknown[]}).messages[0])).toEqual([expected,expected,next]);
+      const short=projection.project({role:"user",content:"x".repeat(300)+"\\u0000zhiyuan:wire:m1",timestamp:2});
+      const shortEvent={...event,payload:{context:{messages:[short]}}};
+      await store.appendAsync(shortEvent);
+      await store.appendAsync(shortEvent);
+      expect(store.listEvents("episode","model-call-started").slice(-2).map(e=>e.payload)).toEqual([shortEvent.payload,shortEvent.payload]);
     }finally{observer.close();}
   }finally{await store.closeAsync();await rm(root,{recursive:true,force:true});}
 });

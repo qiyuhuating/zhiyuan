@@ -1,5 +1,5 @@
 diff --git a/dist/utils/transcript.js b/dist/utils/transcript.js
-index ac638f499d0fa924fc5a468709f674940565f514..a74619fc7b8643414cde0eddd07f8b1ff3b633e9 100644
+index ac638f499d0fa924fc5a468709f674940565f514..eabf759a898de4b71b41c036f7b0d8f59d805d87 100644
 --- a/dist/utils/transcript.js
 +++ b/dist/utils/transcript.js
 @@ -58,11 +58,16 @@ export function getCurrentTools(messages) {
@@ -28,16 +28,27 @@ index ac638f499d0fa924fc5a468709f674940565f514..a74619fc7b8643414cde0eddd07f8b1f
      if (timestamp === undefined && tools.length === 0)
          return undefined;
      return {
-@@ -120,26 +125,41 @@ export function toToolDeclaration(tool) {
+@@ -119,27 +124,52 @@ export function toToolDeclaration(tool) {
+  * builds both objects with the same key order, so comparing the serialized declarations
   * is exact. This avoids a deep-equal dependency in a browser-safe package.
   */
++const immutableDeclarations = new WeakMap();
  export function declarationsEqual(left, right) {
 +    // Equal JSON schemas need no parse/clone/second serialization.
 +    // Retain the exact canonical fallback for differing representations.
 +    if (left.name === right.name && left.description === right.description) {
-+        const parameters = JSON.stringify(left.parameters);
++        // Only the host's detached, deeply frozen declarations may be memoized.
++        // Always re-encode executable schemas: a changed tool must be redeclared.
++        const certified = Object.isFrozen(left) && left[Symbol.for("zhiyuan.immutableToolDeclaration")] === true;
++        let encoded = certified ? immutableDeclarations.get(left) : undefined;
++        if (!encoded) {
++            encoded = [JSON.stringify(left.parameters), JSON.stringify({ constrainedSampling: left.constrainedSampling })];
++            if (certified)
++                immutableDeclarations.set(left, encoded);
++        }
++        const [parameters, sampling] = encoded;
 +        if (parameters !== undefined && parameters === JSON.stringify(right.parameters) &&
-+            JSON.stringify({ constrainedSampling: left.constrainedSampling }) ===
++            sampling ===
 +                JSON.stringify({ constrainedSampling: right.constrainedSampling }))
 +            return true;
 +    }
