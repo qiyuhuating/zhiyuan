@@ -58,6 +58,8 @@ Keep commits atomic — one logical change per commit. Split new files, interfac
 - Functions < 50 lines, files < 800 lines
 - Errors must surface, not be swallowed (`catch { }` without re-throw needs a comment)
 - Publishable package manifests must use registry-installable internal versions, not `workspace:*`; `pnpm` links local packages through the workspace config during development.
+- Core builds verify the pinned Pi patches and copy the two patched Pi distributions into `dist/vendor`, with their upstream MIT license. Runtime SDKs remain ordinary dependencies. Consumers do not apply patches during installation.
+- After `pnpm build`, run `npm run verify:consumer` to verify the three packed packages in an isolated npm installation, including CLI initialization, Studio HTTP and the Agent tool-loop replay.
 
 ## Adding a CLI Command
 
