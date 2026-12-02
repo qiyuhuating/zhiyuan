@@ -1,11 +1,16 @@
 import { isApiKeyOptionalForEndpoint } from "../utils/llm-endpoint-auth.js";
-import { normalizeContext, type Api, type Context, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { builtinModels } from "@earendil-works/pi-ai/providers/all";
+import { lazyStream, normalizeContext, type Api, type Context, type Model, type MutableModels, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 
-let models: ReturnType<typeof builtinModels> | undefined;
+let registry: MutableModels | undefined;
+async function getRegistry(): Promise<MutableModels> {
+  if (registry) return registry;
+  const { builtinModels } = await import("@earendil-works/pi-ai/providers/all");
+  return registry ??= builtinModels();
+}
+
 // A custom gateway's provider ID need not match the selected wire protocol.
 const protocols = new Map([
   ["anthropic-messages", anthropicMessagesApi()],
@@ -14,7 +19,8 @@ const protocols = new Map([
 ]);
 
 export async function providerApiKey(provider: string) {
-  return (await (models ??= builtinModels()).getAuth(provider))?.auth.apiKey;
+  const models = await getRegistry();
+  return (await models.getAuth(provider))?.auth.apiKey;
 }
 
 export function streamSimple(model: Model<Api>, context: Context, options?: SimpleStreamOptions) {
@@ -27,7 +33,7 @@ export function streamSimple(model: Model<Api>, context: Context, options?: Simp
   }
   return protocol
     ? protocol.streamSimple(model, normalizeContext(context), options)
-    : (models ??= builtinModels()).streamSimple(model, context, options);
+    : lazyStream(model, async () => (await getRegistry()).streamSimple(model, context, options), undefined, options?.signal);
 }
 
 export function completeSimple(model: Model<Api>, context: Context, options?: SimpleStreamOptions) {

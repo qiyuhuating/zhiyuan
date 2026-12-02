@@ -6,7 +6,6 @@ import { createGoalProposalTool } from "./goal-proposal-tool.js";
 import { ToolResultArchive } from "./tool-result-archive.js";
 import { createTurnCompletionTool, TurnArtifactDeliveries, TURN_COMPLETION_GUIDANCE, TURN_COMPLETION_TOOL, type TurnCompletion } from "./turn-completion.js";
 import type { AgentEvent, AgentMessage } from "@earendil-works/pi-agent-core";
-import { getBuiltinModel as getModel } from "@earendil-works/pi-ai/providers/all";
 import { providerApiKey } from "../llm/pi-runtime.js";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type {
@@ -313,7 +312,7 @@ function ensureCleanupTimer(): void {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function resolveModel(spec: AgentSessionConfig["model"]): Model<Api> {
+async function resolveModel(spec: AgentSessionConfig["model"]): Promise<Model<Api>> {
   if (!spec) {
     throw new Error("Model is required but was undefined. Check LLM configuration.");
   }
@@ -325,7 +324,10 @@ function resolveModel(spec: AgentSessionConfig["model"]): Model<Api> {
   if (!provider || !modelId) {
     throw new Error(`Invalid model spec: provider=${provider}, modelId=${modelId}`);
   }
-  return getModel(provider as any, modelId as any);
+  const { getBuiltinModel } = await import("@earendil-works/pi-ai/providers/all");
+  const model = getBuiltinModel(provider as any, modelId as any);
+  if (!model) throw new Error(`Unknown Pi model: ${provider}/${modelId}`);
+  return model;
 }
 
 function envFlagEnabled(value: string | undefined, defaultValue: boolean): boolean {
@@ -885,7 +887,7 @@ async function runAgentSessionUnlocked(
     requestedSkills: config.requestedSkills,
     disabledSkills: config.disabledSkills,
   });
-  const model = resolveModel(config.model);
+  const model = await resolveModel(config.model);
   const requestedModelIdentity = `${agentModelIdentity(model)}|stream:${config.stream ?? true}|proxy:${config.proxyUrl ?? ""}`;
   const allowSystemFileRead = config.allowSystemFileRead ?? envFlagEnabled(process.env.INKOS_AGENT_ALLOW_SYSTEM_READ, false);
   const executionMode = config.executionMode ?? "chat";

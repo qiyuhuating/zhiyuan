@@ -1,4 +1,3 @@
-import { getBuiltinModel as getModel } from "@earendil-works/pi-ai/providers/all";
 import type { Model, Api } from "@earendil-works/pi-ai";
 import { resolveServicePiProvider, resolveServicePreset } from "./service-presets.js";
 import { getServiceApiKey } from "./secrets.js";
@@ -57,7 +56,8 @@ export async function resolveServiceModel(
   const endpointModel = lookupModel(baseService, modelId);
 
   // Get pi-ai Model — may return undefined for model IDs not in the built-in registry
-  const piModel = getModel(piProvider as any, modelId as any) as Model<Api> | undefined;
+  const { getBuiltinModel } = await import("@earendil-works/pi-ai/providers/all");
+  const piModel = getBuiltinModel(piProvider as any, modelId as any) as Model<Api> | undefined;
   const effectiveBaseUrl = configuredBaseUrl || piModel?.baseUrl || "";
   const compat = apiType === "openai-completions"
     ? resolveProviderCompat(endpoint, effectiveBaseUrl)
