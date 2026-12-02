@@ -4,11 +4,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, describe } from "vitest";
-import { runAgentSession, abortAgentSession, turnHasObservableOutcome } from "../agent/agent-session.js";
+import { runAgentSession, abortAgentSession, evictAgentCache, turnHasObservableOutcome } from "../agent/agent-session.js";
 import { loadBookSession } from "../interaction/book-session-store.js";
 import { readTranscriptEvents } from "../interaction/session-transcript.js";
 import { listWorkManifests } from "../harness/work-store.js";
-import { type Model } from "@mariozechner/pi-ai";
+import { type Model } from "@earendil-works/pi-ai";
 
 it("answers a question, rejects an unevidenced delivery, creates a Work and restores its explicit completion", async () => {
   const root = await mkdtemp(join(tmpdir(), "inkos-turn-completion-"));
@@ -41,12 +41,17 @@ it("answers a question, rejects an unevidenced delivery, creates a Work and rest
     expect(answer.errorMessage).toBeUndefined();
     expect(await listWorkManifests(root)).toHaveLength(0);
     expect((await loadBookSession(root, config.sessionId))?.messages.filter(m => m.role === "assistant").map(m => m.content)).toEqual([answer.responseText]);
+    expect(evictAgentCache(config.sessionId)).toBe(true);
     const delivery = await runAgentSession(config, "Create an empty script Work called Gallery.");
     expect(delivery).toMatchObject({ workId: "gallery", profileId: "script", completion: { status: "delivered" } });
     expect(delivery.errorMessage).toBeUndefined();
     expect(await listWorkManifests(root)).toHaveLength(1);
     expect(requests).toHaveLength(4);
     expect(requests.every(request => request.tool_choice === "required")).toBe(true);
+    for (const request of requests) {
+      expect(request.messages[0]).toMatchObject({ role: "system", content: expect.any(String) });
+      expect(request.tools.map((tool: { function: { name: string } }) => tool.function.name)).toContain("finish_turn");
+    }
     const events = await readTranscriptEvents(root, config.sessionId);
     const rejected = events.filter(e => e.type === "message" && e.role === "toolResult").map(e => e.type === "message" ? e.message as any : null);
     expect(rejected.some(message => message.toolName === "finish_turn" && message.isError === true)).toBe(true);

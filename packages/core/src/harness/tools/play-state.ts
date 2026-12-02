@@ -1,10 +1,10 @@
+import type { SchemaTool } from "../../agent/schema-tool.js";
 import { access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Type } from '@sinclair/typebox';
-import type { AgentTool } from '@mariozechner/pi-agent-core';
 
 const Parameters=Type.Object({});
-export function createInspectPlayStateTool(root:string,worldId:string):AgentTool<typeof Parameters>{
+export function createInspectPlayStateTool(root:string,worldId:string):SchemaTool<typeof Parameters>{
   return {name:'inspect_play_state',label:'Inspect Play State',parameters:Parameters,
     description:'Read the current interactive world, exact entity IDs, current status, active relationships and state slots before editing. This does not advance a turn.',
     async execute(){

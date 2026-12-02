@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { ToolResultArchive } from "../agent/tool-result-archive.js";
-import type { AgentToolResult } from "@mariozechner/pi-agent-core";
+import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 
 describe("session tool result archive", () => {
   it("offloads exact large observations and details with UTF-8 pages and session isolation", async () => {

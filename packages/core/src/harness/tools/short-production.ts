@@ -1,6 +1,6 @@
+import type { SchemaTool } from "../../agent/schema-tool.js";
 import { loadWorkManifest } from "../work-store.js";
 import { Type } from "@sinclair/typebox";
-import type { AgentTool } from "@mariozechner/pi-agent-core";
 import type { PipelineRunner } from "../../pipeline/runner.js";
 import type { ShortProductionStage } from "../../pipeline/short-fiction-runner.js";
 import { readShortProductionState } from "../../pipeline/short-production-state.js";
@@ -20,7 +20,7 @@ const Parameters = Type.Object({
   reviewScope: Type.Optional(Type.String()),
 });
 
-export function createShortProductionStageTools(pipeline: PipelineRunner, root: string, activeWorkId?: string): Array<AgentTool<typeof Parameters> & { readonly artifactsCommitted: true }> {
+export function createShortProductionStageTools(pipeline: PipelineRunner, root: string, activeWorkId?: string): Array<SchemaTool<typeof Parameters> & { readonly artifactsCommitted: true }> {
   const stages: Array<[ShortProductionStage, string]> = [["outline", "plan_short_fiction"], ["draft", "draft_short_fiction"], ["review", "review_short_fiction"], ["package", "package_short_fiction"]];
   return stages.map(([stage, name]) => ({
     artifactsCommitted: true,

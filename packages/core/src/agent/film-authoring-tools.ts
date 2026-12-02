@@ -1,5 +1,6 @@
-import { Type, type Static } from "@mariozechner/pi-ai";
-import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
+import type { SchemaTool } from "./schema-tool.js";
+import { Type, type Static } from "@sinclair/typebox";
+import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { applyGraphDelta } from "../interactive-film/authoring-store.js";
 import type { LLMClient } from "../llm/provider.js";
 import { runWorkerAgentTool } from "./worker-agent.js";
@@ -46,7 +47,7 @@ const WorldAnchorParams = Type.Object({
   durationMinutes: Type.Optional(Type.Number({ description: "target playthrough duration in minutes" })),
 });
 
-export function createSetWorldAnchorTool(projectRoot: string, projectId: string): AgentTool<typeof WorldAnchorParams> {
+export function createSetWorldAnchorTool(projectRoot: string, projectId: string): SchemaTool<typeof WorldAnchorParams> {
   return {
     name: "set_world_anchor",
     description: "interactive-film authoring: set/update the world anchor (story core, theme, rules, duration). Applies immediately.",
@@ -70,7 +71,7 @@ const AddVariableParams = Type.Object({
   desc: Type.Optional(Type.String({ description: "what it tracks" })),
 });
 
-export function createAddVariableTool(projectRoot: string, projectId: string): AgentTool<typeof AddVariableParams> {
+export function createAddVariableTool(projectRoot: string, projectId: string): SchemaTool<typeof AddVariableParams> {
   return {
     name: "add_variable",
     description: "interactive-film authoring: add/update a variable. Applies immediately.",
@@ -99,7 +100,7 @@ const DefineEndingParams = Type.Object({
   description: Type.Optional(Type.String()),
 });
 
-export function createDefineEndingTool(projectRoot: string, projectId: string): AgentTool<typeof DefineEndingParams> {
+export function createDefineEndingTool(projectRoot: string, projectId: string): SchemaTool<typeof DefineEndingParams> {
   return {
     name: "define_ending",
     description: "interactive-film authoring: define/update an ending (its nodeId must exist). Applies immediately.",
@@ -134,7 +135,7 @@ const UpsertCharactersParams = Type.Object({
   })),
 });
 
-export function createUpsertCharactersTool(projectRoot: string, projectId: string): AgentTool<typeof UpsertCharactersParams> {
+export function createUpsertCharactersTool(projectRoot: string, projectId: string): SchemaTool<typeof UpsertCharactersParams> {
   return {
     name: "upsert_characters",
     description: "interactive-film authoring: add/update characters with voice profiles. Applies immediately and records them to memory for cross-node voice consistency.",
@@ -260,7 +261,7 @@ export function createFillNodeTool(
   projectId: string,
   deps: FilmLLMDeps,
   language: FilmAuthoringLanguage = "zh",
-): AgentTool<typeof FillNodeParams> {
+): SchemaTool<typeof FillNodeParams> {
   return {
     name: "fill_node",
     description: "Write one node's scene and dialogue. Existing choices, variable effects and node identity remain unchanged; use connect_choice for topology changes.",
@@ -292,7 +293,7 @@ export function createReviseNodeTool(
   projectId: string,
   deps: FilmLLMDeps,
   language: FilmAuthoringLanguage = "zh",
-): AgentTool<typeof ReviseNodeParams> {
+): SchemaTool<typeof ReviseNodeParams> {
   return {
     name: "revise_node",
     description: "interactive-film authoring: revise the selected prose fields of one existing node. Select only fields authorized by the author. All unselected fields remain unchanged. Applies immediately.",
@@ -352,7 +353,7 @@ export function createDraftStructureTool(
   projectId: string,
   deps: FilmLLMDeps,
   language: FilmAuthoringLanguage = "zh",
-): AgentTool<typeof DraftStructureParams> {
+): SchemaTool<typeof DraftStructureParams> {
   return {
     name: "draft_structure",
     description: "interactive-film authoring: draft the branching node skeleton and topology under the current Profile confirmation policy.",
@@ -431,7 +432,7 @@ const ConnectChoiceParams = Type.Object({
 export function createConnectChoiceTool(
   projectRoot: string,
   projectId: string,
-): AgentTool<typeof ConnectChoiceParams> {
+): SchemaTool<typeof ConnectChoiceParams> {
   return {
     name: "connect_choice",
     description: "interactive-film authoring: add or rewire a node's choices under the current Profile confirmation policy.",
@@ -464,7 +465,7 @@ const RemoveNodeParams = Type.Object({
 export function createRemoveNodeTool(
   projectRoot: string,
   projectId: string,
-): AgentTool<typeof RemoveNodeParams> {
+): SchemaTool<typeof RemoveNodeParams> {
   return {
     name: "remove_node",
     description: "Remove a node and its incident choices from the current graph as a versioned edit. Earlier graph revisions remain available. Use to remove an unwanted or unreachable node, then inspect the resulting graph.",
@@ -490,7 +491,7 @@ const GenerateNodeImageParams = Type.Object({
   ], { description: "output image size; use 1536x1024 for landscape film frames, 1024x1536 for portrait, or 1024x1024 for square" })),
 });
 
-export function createGenerateNodeImageTool(projectRoot: string, projectId: string, deps?: NodeImageDeps): AgentTool<typeof GenerateNodeImageParams> {
+export function createGenerateNodeImageTool(projectRoot: string, projectId: string, deps?: NodeImageDeps): SchemaTool<typeof GenerateNodeImageParams> {
   return {
     name: "generate_node_image",
     description: "interactive-film authoring: generate a shot image for a node (from its imageSlot.prompt or sceneDesc) and attach it. Applies immediately.",

@@ -1,4 +1,4 @@
-import type { Api } from "@mariozechner/pi-ai";
+import type { Api } from "@earendil-works/pi-ai";
 
 export const LLM_API_FORMATS = ["chat", "responses", "anthropic"] as const;
 

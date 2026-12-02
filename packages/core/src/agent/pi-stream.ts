@@ -3,16 +3,17 @@ import { modelAdmissionPriority } from "../llm/agent-trajectory.js";
 import { recordExecutionEvidence, recordExecutionEvidenceBatch } from "../harness/execution-evidence.js";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { createAssistantMessageEventStream, streamSimple } from "@mariozechner/pi-ai";
+import { createAssistantMessageEventStream, getCurrentSystemMessage, getSystemMessageText, normalizeContext } from "@earendil-works/pi-ai";
+import { streamSimple } from "../llm/pi-runtime.js";
 import type {
   Api,
   AssistantMessage,
   AssistantMessageEventStream,
   Context,
   Model,
-  SimpleStreamOptions,
+  SimpleStreamOptions as PiStreamOptions,
   ToolCall,
-} from "@mariozechner/pi-ai";
+} from "@earendil-works/pi-ai";
 import {
   assertWithinContextWindow,
   createRequestDeadline,
@@ -26,6 +27,8 @@ import {
   beginAgentModelCall,
 } from "../llm/agent-trajectory.js";
 import { fetchWithProxy } from "../utils/proxy-fetch.js";
+
+type SimpleStreamOptions = Omit<PiStreamOptions, "toolChoice"> & { toolChoice?: unknown };
 
 /**
  * The single Pi transport boundary used by both conversational and worker
@@ -72,12 +75,6 @@ function guardedPiStreamNow<TApi extends Api>(
     : Number.isFinite(model.maxTokens)
       ? model.maxTokens
       : 4096;
-  assertWithinContextWindow({
-    piModel: model,
-    model: model.id,
-    estimatedInputTokens: estimatePiContextTokens(context),
-    reservedOutputTokens,
-  });
   const startedAt = performance.now();
   const modelCall = beginAgentModelCall();
   recordModelStart(admission, { trace: modelCall, model: model.id, context, maxTokens: reservedOutputTokens });
@@ -88,10 +85,11 @@ function guardedPiStreamNow<TApi extends Api>(
     model,
     (signal) => streamSimple(model, context, {
       ...options,
+      toolChoice: options?.toolChoice === "none" ? "none" : undefined,
       headers: { ...(options?.headers ?? {}), ...traceHeaders },
       onPayload: async (payload, activeModel) => {
         let configured = explicitDeepSeekThinkingMode(payload, activeModel);
-        const choice = (options as SimpleStreamOptions & { toolChoice?: unknown } | undefined)?.toolChoice;
+        const choice = options?.toolChoice;
         if (choice !== undefined && configured && typeof configured === "object") {
           if (activeModel.api === "openai-completions") configured = { ...configured, tool_choice: choice };
           if (activeModel.api === "openai-responses") {
@@ -118,7 +116,7 @@ function guardedPiStreamNow<TApi extends Api>(
     options?.signal,
     deadlineOptions,
   ), emptyRetries > 0 && !options?.signal?.aborted ? () => guardedPiStreamNow(model, context, options, emptyRetries - 1, deadlineOptions) : undefined,
-  (options as SimpleStreamOptions & { toolChoice?: unknown } | undefined)?.toolChoice);
+  options?.toolChoice);
 }
 
 /**
@@ -143,12 +141,6 @@ function guardedPiNonStreamingNow<TApi extends Api>(
     : Number.isFinite(model.maxTokens)
       ? model.maxTokens
       : 4096;
-  assertWithinContextWindow({
-    piModel: model,
-    model: model.id,
-    estimatedInputTokens: estimatePiContextTokens(context),
-    reservedOutputTokens,
-  });
   const eventStream = createAssistantMessageEventStream();
   const output = emptyAssistantMessage(model);
   const startedAt = performance.now();
@@ -156,13 +148,15 @@ function guardedPiNonStreamingNow<TApi extends Api>(
   void (async () => {
     try {
       recordModelStart(admission, { trace: modelCall, model: model.id, context, maxTokens: reservedOutputTokens });
+      const system = getCurrentSystemMessage(normalizeContext(context).messages);
       const payload: Record<string, unknown> = {
         model: model.id,
-        messages: toOpenAIChatMessages(context),
+        messages: toOpenAIChatMessages(context, system && getSystemMessageText(system)),
         stream: false,
       };
-      if (context.tools?.length) {
-        payload.tools = context.tools.map((tool) => ({
+      const tools = system?.toolsAdded;
+      if (tools?.length) {
+        payload.tools = tools.map((tool) => ({
           type: "function",
           function: {
             name: tool.name,
@@ -173,7 +167,7 @@ function guardedPiNonStreamingNow<TApi extends Api>(
       }
       if (options?.maxTokens) payload.max_tokens = options.maxTokens;
       if (options?.temperature !== undefined) payload.temperature = options.temperature;
-      const toolChoice = (options as SimpleStreamOptions & { toolChoice?: unknown } | undefined)?.toolChoice;
+      const toolChoice = options?.toolChoice;
       if (toolChoice !== undefined) payload.tool_choice = toolChoice;
       const configured = explicitDeepSeekThinkingMode(payload, model);
       const transformed = await options?.onPayload?.(configured, model);
@@ -214,7 +208,7 @@ function guardedPiNonStreamingNow<TApi extends Api>(
     }
   })();
   return observeModelStream(model, modelCall?.modelCallId, startedAt, false, eventStream, emptyRetries > 0 && !options?.signal?.aborted ? () => guardedPiNonStreamingNow(model, context, options, proxyUrl, emptyRetries - 1) : undefined,
-    (options as SimpleStreamOptions & { toolChoice?: unknown } | undefined)?.toolChoice);
+    options?.toolChoice);
 }
 
 const discardedToolOutputs = new WeakSet<AssistantMessage>();
@@ -257,11 +251,15 @@ function observeModelStream(model: Model<Api>, modelCallId: string | undefined, 
         }
         if ("partial" in event) lastPartial = event.partial;
         if (event.type === "start") { pendingStart = event; continue; }
-        if (event.type === "error" && retry && event.error.stopReason !== "aborted"
-          && (event.error as AssistantMessage & {errorCode?: string}).errorCode === "MODEL_STREAM_INACTIVITY") {
+        const retryReason = event.type === "error" && event.error.stopReason !== "aborted"
+          ? (event.error as AssistantMessage & {errorCode?: string}).errorCode === "MODEL_STREAM_INACTIVITY"
+            ? "MODEL_STREAM_INACTIVITY"
+            : event.error.errorMessage === "Stream ended without finish_reason" ? "MODEL_STREAM_INCOMPLETE" : undefined
+          : undefined;
+        if (event.type === "error" && retry && retryReason) {
           recordExecutionEvidence("model-call-completed", {modelCallId,status:"error",response:event.error,...timing(),
             ...(lastPartial?.content.length?{partialOutput:lastPartial}:{})});
-          recordExecutionEvidence("model-call-retry", {modelCallId,reason:"MODEL_STREAM_INACTIVITY"});
+          recordExecutionEvidence("model-call-retry", {modelCallId,reason:retryReason});
           for await (const retried of retry()) forward(retried);
           return;
         }
@@ -342,10 +340,11 @@ function explicitDeepSeekThinkingMode(payload: unknown, model: Model<Api>): unkn
   return body;
 }
 
-function toOpenAIChatMessages(context: Context): Array<Record<string, unknown>> {
+function toOpenAIChatMessages(context: Context, prompt?: string): Array<Record<string, unknown>> {
   const messages: Array<Record<string, unknown>> = [];
-  if (context.systemPrompt?.trim()) messages.push({ role: "system", content: context.systemPrompt });
+  if (prompt) messages.push({ role: "system", content: prompt });
   for (const message of context.messages) {
+    if (message.role === "system") continue;
     if (message.role === "user") {
       messages.push({ role: "user", content: openAIUserContent(message.content) });
       continue;

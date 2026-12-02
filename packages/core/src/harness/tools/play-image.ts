@@ -1,3 +1,4 @@
+import type { SchemaTool } from "../../agent/schema-tool.js";
 import { relative } from 'node:path';
 import { toPosixPath } from '../../utils/posix-path.js';
 import { StateManager } from '../../state/manager.js';
@@ -5,12 +6,11 @@ import { withWorkMutationScope, runInWorkMutationQueue } from '../../utils/work-
 import { syncWorkSourceArtifacts } from '../source-sync.js';
 import type { ActionArtifactRef } from '../contracts.js';
 import { Type } from '@sinclair/typebox';
-import type { AgentTool } from '@mariozechner/pi-agent-core';
 
 const Parameters=Type.Object({target:Type.Union([Type.Literal('entity'),Type.Literal('scene')]),
   entityId:Type.Optional(Type.String()),
   instruction:Type.Optional(Type.String({description:'The requested visual direction for this generation or regeneration, such as lighting, framing, or style. Preserve the current world facts.'}))});
-export function createPlayImageTool(root:string,worldId:string,runId='main'):AgentTool<typeof Parameters> & { artifactsCommitted: true; managesWorkLock: true }{
+export function createPlayImageTool(root:string,worldId:string,runId='main'):SchemaTool<typeof Parameters> & { artifactsCommitted: true; managesWorkLock: true }{
   return {artifactsCommitted:true,managesWorkLock:true,name:'generate_play_image',label:'Generate Play Image',parameters:Parameters,
     description:'Generate or regenerate a scene illustration or entity portrait for the current world. Pass the requested visual changes in instruction. Preserve request and image versions; this does not advance a turn.',
     async execute(_id,params,signal){

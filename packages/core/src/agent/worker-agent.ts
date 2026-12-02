@@ -1,5 +1,6 @@
-import { Agent } from "@mariozechner/pi-agent-core";
-import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
+import type { SchemaTool } from "./schema-tool.js";
+import { Agent } from "@earendil-works/pi-agent-core";
+import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import {
   createAssistantMessageEventStream,
   type Api,
@@ -7,9 +8,10 @@ import {
   type Context,
   type Message,
   type Model,
-  type Provider,
+  getCurrentSystemPrompt,
+  normalizeContext,
   type SimpleStreamOptions,
-} from "@mariozechner/pi-ai";
+} from "@earendil-works/pi-ai";
 import type { Static, TSchema } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import {
@@ -59,7 +61,7 @@ function workerModel(client: LLMClient, modelId: string, maxTokens?: number): Mo
     id: modelId,
     name: modelId,
     api: toPiApi(client.apiFormat),
-    provider: client.provider as Provider,
+    provider: client.provider,
     baseUrl: "",
     reasoning: false,
     input: ["text"],
@@ -129,10 +131,12 @@ function textFromContent(content: Message["content"]): string {
 
 function contextMessages(context: Context): LLMMessage[] {
   const messages: LLMMessage[] = [];
-  if (context.systemPrompt?.trim()) {
-    messages.push({ role: "system", content: context.systemPrompt });
+  const prompt = getCurrentSystemPrompt(normalizeContext(context).messages);
+  if (prompt) {
+    messages.push({ role: "system", content: prompt });
   }
   for (const message of context.messages) {
+    if (message.role === "system") continue;
     if (message.role === "user") {
       messages.push({ role: "user", content: textFromContent(message.content) });
       continue;
@@ -337,7 +341,7 @@ export async function runWorkerAgentTool<TParameters extends TSchema>(
   let lastValidationError: (Error & {code?:string}) | undefined;
   const maxResultTurns = 3;
   const { validate, ...toolDefinition } = resultTool;
-  const tool: AgentTool<TParameters, Static<TParameters>> = {
+  const tool: SchemaTool<TParameters, Static<TParameters>> = {
     ...toolDefinition,
     prepareArguments: (params) => {
       const decodedPaths:string[]=[];

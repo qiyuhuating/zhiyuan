@@ -1,4 +1,4 @@
-import type { AgentTool } from "@mariozechner/pi-agent-core";
+import type { SchemaTool } from "../../agent/schema-tool.js";
 import { Type, type Static } from "@sinclair/typebox";
 import { writeExportArtifact, type ExportStateLike } from "../../interaction/export-artifact.js";
 
@@ -16,7 +16,7 @@ export function createExportBookTool(
   state: ExportStateLike,
   bookId: string,
   options: { readonly outputPath?: string } = {},
-): AgentTool<typeof ExportBookParameters> {
+): SchemaTool<typeof ExportBookParameters> {
   return {
     name: "export_book",
     label: "Export Work",

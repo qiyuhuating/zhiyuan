@@ -172,6 +172,6 @@ npx --yes pnpm@9 typecheck
 | [环境变量示例](config/.env.example) · [TypeScript 基础配置](config/tsconfig.base.json) | CLI 环境配置模板与共享编译选项 |
 | [原始创作样本](benchmarks/chapter-001.md) | 外部 GPT 原创章节回放样本 |
 
-纸鸢由 [qiyuhuating](https://github.com/qiyuhuating) 独立维护。感谢 [InkOS 原项目及其贡献者](https://github.com/Narcooo/inkos/graphs/contributors) 与 [pi](https://github.com/badlogic/pi-mono) 提供的创作框架和 Agent 运行时。
+纸鸢由 [qiyuhuating](https://github.com/qiyuhuating) 独立维护。感谢 [InkOS 原项目及其贡献者](https://github.com/Narcooo/inkos/graphs/contributors) 与 [pi](https://github.com/earendil-works/pi) 提供的创作框架和 Agent 运行时。
 
 沿用 [AGPL-3.0](LICENSE) 许可证，保留原始文档、上游署名与历史标签。纸鸢从当前完整源码建立独立的 `main` 提交历史；上游历史分支及早期开发记录可在[已归档的原 fork](https://github.com/qiyuhuating/inkos)中查阅。

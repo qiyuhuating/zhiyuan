@@ -1,7 +1,8 @@
+import type { SchemaTool } from "../../agent/schema-tool.js";
 import { withWorkMutationScope } from "../../utils/work-mutation-scope.js";
 import { StateManager } from "../../state/manager.js";
-import { Type, type Static } from "@mariozechner/pi-ai";
-import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
+import { Type, type Static } from "@sinclair/typebox";
+import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { PipelineRunner } from "../../pipeline/runner.js";
 import {
   createLLMTranslationModel,
@@ -34,7 +35,7 @@ const TranslationCreateParams = Type.Object({
 export function createTranslationCreateTool(
   projectRoot: string,
   options: { readonly actionPayload?: ActionPayload } = {},
-): AgentTool<typeof TranslationCreateParams> {
+): SchemaTool<typeof TranslationCreateParams> {
   return {
     name: "translation_create",
     label: "Create Translation Work",
@@ -80,7 +81,7 @@ export function createTranslationRunTool(
       readonly signal?: AbortSignal;
     }) => TranslationModelPort;
   } = {},
-): AgentTool<typeof TranslationRunParams> {
+): SchemaTool<typeof TranslationRunParams> {
   return {
     name: "translation_run",
     label: "Run Translation",
@@ -115,7 +116,7 @@ const TranslationRevisionParams=Type.Object({
   instruction:Type.String({minLength:1,description:"The requested change to this translated paragraph, preserving source facts."}),
 },{additionalProperties:false});
 
-export function createTranslationRevisionTool(pipeline:PipelineRunner,projectRoot:string,activeWorkId?:string,options:NonNullable<Parameters<typeof createTranslationRunTool>[3]>={}):AgentTool<typeof TranslationRevisionParams>{
+export function createTranslationRevisionTool(pipeline:PipelineRunner,projectRoot:string,activeWorkId?:string,options:NonNullable<Parameters<typeof createTranslationRunTool>[3]>={}):SchemaTool<typeof TranslationRevisionParams>{
   return {
     name:"revise_paragraph",label:"Revise translated paragraph",
     description:"Revise one translated paragraph while preserving every other paragraph and all source text. To revise the final paragraph, set paragraph to last. The host selects it from the complete chapter. Review and export after revision.",
@@ -141,7 +142,7 @@ const TranslationExportParams = Type.Object({
 export function createTranslationExportTool(
   projectRoot: string,
   activeWorkId?: string,
-): AgentTool<typeof TranslationExportParams> {
+): SchemaTool<typeof TranslationExportParams> {
   return {
     name: "translation_export",
     label: "Export Translation",

@@ -629,7 +629,7 @@ pnpm typecheck    # Type-check without emitting
 
 ## Acknowledgments
 
-InkOS's agent runtime is built on [pi](https://github.com/badlogic/pi-mono) (`@mariozechner/pi-ai` and `@mariozechner/pi-agent-core`) by Mario Zechner. Thanks to pi for the solid foundation.
+InkOS's agent runtime is built on [pi](https://github.com/earendil-works/pi) (`@earendil-works/pi-ai` and `@earendil-works/pi-agent-core`) by Mario Zechner. Thanks to pi for the solid foundation.
 
 ## License
 

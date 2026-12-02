@@ -1,5 +1,8 @@
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 
+function object(value: JsonValue | undefined): value is JsonObject;
+function object(value: unknown): value is Record<string,unknown>;
 function object(value: unknown): value is Record<string,unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -53,7 +56,7 @@ export function compactArchivedText(raw: Record<string,unknown>, text: string): 
 export function compactArchivedObservation(message:AgentMessage):AgentMessage {
   if(message.role!=="toolResult" || message.isError || message.content.length!==1
     || message.content[0]?.type!=="text")return message;
-  const details=message.details as Record<string,unknown>|undefined;
+  const details=object(message.details) ? message.details : undefined;
   const execution=details?.hostExecution as {risk?:unknown;status?:unknown}|undefined;
   if(!(execution?.risk==="read"&&execution.status==="success")
     && !(message.toolName==="read_archived_tool_result"&&object(details?.archivedPage)))return message;
@@ -61,6 +64,6 @@ export function compactArchivedObservation(message:AgentMessage):AgentMessage {
   if(text===message.content[0].text || text.length>=message.content[0].text.length)return message;
   const {displayText:_display,...facts}=details!;
   const window=details?.windowArchive;
-  const retained=object(window)?{...(object(window.facts)?window.facts:{}),windowArchive:window,hostExecution:details?.hostExecution,recoveredToolCallIds:details?.recoveredToolCallIds}:facts;
+  const retained=object(window)?{...(object(window.facts)?window.facts:{}),windowArchive:window,...(details?.hostExecution !== undefined ? {hostExecution:details.hostExecution} : {}),...(details?.recoveredToolCallIds !== undefined ? {recoveredToolCallIds:details.recoveredToolCallIds} : {})}:facts;
   return {...message,content:[{type:"text",text}],details:retained};
 }

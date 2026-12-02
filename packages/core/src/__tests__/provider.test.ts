@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AssistantMessage, Model, Api } from "@mariozechner/pi-ai";
+import type { AssistantMessage, Model, Api } from "@earendil-works/pi-ai";
 import {
   __resetFixedTemperatureWarnings,
   chatCompletion,
@@ -8,15 +8,15 @@ import {
 import { runWithAgentTrajectory } from "../llm/agent-trajectory.js";
 import { readFile } from "node:fs/promises";
 
-// ── Mock @mariozechner/pi-ai ──────────────────────────────────────────────────
+// ── Mock @earendil-works/pi-ai ──────────────────────────────────────────────────
 // We intercept streamSimple so tests don't hit the network.
 
 const mockStreamSimple = vi.fn();
 const mockCompleteSimple = vi.fn();
 const mockComplete = vi.fn();
 
-vi.mock("@mariozechner/pi-ai", async (importOriginal) => {
-  const original = await importOriginal<typeof import("@mariozechner/pi-ai")>();
+vi.mock("../llm/pi-runtime.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../llm/pi-runtime.js")>();
   return {
     ...original,
     streamSimple: (...args: unknown[]) => mockStreamSimple(...args),

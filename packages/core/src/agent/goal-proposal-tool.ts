@@ -1,7 +1,7 @@
+import type { SchemaTool } from "./schema-tool.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Type, type Static } from "@sinclair/typebox";
-import type { AgentTool } from "@mariozechner/pi-agent-core";
 import { GoalStore, GoalPlanSchema } from "../harness/goal-store.js";
 
 const Node = Type.Object({
@@ -19,7 +19,7 @@ const Parameters = Type.Object({
   extendGoalId: Type.Optional(Type.String()), reviseGoalId: Type.Optional(Type.String()), nodes: Type.Array(Node,{minItems:1,maxItems:1024})
 });
 
-export function createGoalProposalTool(scope: {projectRoot:string;sessionId:string;profileId:string;workId:string|null}): AgentTool<typeof Parameters,unknown> {
+export function createGoalProposalTool(scope: {projectRoot:string;sessionId:string;profileId:string;workId:string|null}): SchemaTool<typeof Parameters,unknown> {
   return {
     name:"propose_goal", label:"Propose goal",
     description:"Persist a draft DAG for desktop approval. Use real capability/action IDs from your available tools, explicit parameters, input revisions and acceptance criteria. For a quiescent paused goal, extendGoalId adds tasks or reviseGoalId revises pending tasks for a new approval. Preserve committed work. This never approves or executes tasks.",

@@ -15,6 +15,7 @@ it.each([true, false])('enforces required tool selection without rejecting an or
   let completeTool = false;
   const server = createServer(async (request, response) => {
     const chunks = []; for await (const chunk of request) chunks.push(chunk);
+    expect(request.headers.authorization).toBeUndefined();
     received.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
     const call = completeTool && received.length === 3
       ? { id: 'result-1', type: 'function', function: { name: 'submit_value', arguments: '{"value":7}' } } : undefined;
@@ -36,7 +37,7 @@ it.each([true, false])('enforces required tool selection without rejecting an or
     const context = { messages: [{ role: 'user' as const, content: 'Submit a value.', timestamp: 1 }],
       tools: [{ name: 'submit_value', description: 'Submit', parameters: Type.Object({ value: Type.Number() }) }] };
     const run = async (toolChoice?: unknown) => {
-      const options = { apiKey: 'fixture', maxTokens: 128, toolChoice };
+      const options = { maxTokens: 128, toolChoice };
       const events = streaming ? guardedPiStream(client._piModel!, context, options) : guardedPiNonStreaming(client._piModel!, context, options);
       for await (const _event of events) {}
       return events.result();

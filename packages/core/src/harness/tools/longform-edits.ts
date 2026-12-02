@@ -1,5 +1,6 @@
-import { Type, type Static } from "@mariozechner/pi-ai";
-import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
+import type { SchemaTool } from "../../agent/schema-tool.js";
+import { Type, type Static } from "@sinclair/typebox";
+import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { executeEditTransaction, type EditRequest } from "../../interaction/edit-controller.js";
@@ -91,7 +92,7 @@ const WriteTruthFileParams = Type.Object({
 export function createWriteTruthFileTool(
   projectRoot: string,
   activeBookId: string | null,
-): AgentTool<typeof WriteTruthFileParams> {
+): SchemaTool<typeof WriteTruthFileParams> {
   return {
     name: "write_truth_file",
     description: "Replace one allowlisted truth/control file under the active long-form Work.",
@@ -140,7 +141,7 @@ const RenameEntityParams = Type.Object({
 export function createRenameEntityTool(
   projectRoot: string,
   activeBookId: string | null,
-): AgentTool<typeof RenameEntityParams> {
+): SchemaTool<typeof RenameEntityParams> {
   return editTool({
     name: "rename_entity",
     label: "Rename Entity",
@@ -168,7 +169,7 @@ const PatchChapterTextParams = Type.Object({
 export function createPatchChapterTextTool(
   projectRoot: string,
   activeBookId: string | null,
-): AgentTool<typeof PatchChapterTextParams> {
+): SchemaTool<typeof PatchChapterTextParams> {
   return editTool({
     name: "patch_chapter_text",
     label: "Patch Chapter",
@@ -196,7 +197,7 @@ const ReplaceChapterTextParams = Type.Object({
 export function createReplaceChapterTextTool(
   projectRoot: string,
   activeBookId: string | null,
-): AgentTool<typeof ReplaceChapterTextParams> {
+): SchemaTool<typeof ReplaceChapterTextParams> {
   return editTool({
     name: "replace_chapter_text",
     label: "Replace Chapter",
@@ -223,7 +224,7 @@ function editTool<TSchema extends typeof RenameEntityParams | typeof PatchChapte
     readonly activeBookId: string | null;
     readonly request: (bookId: string, params: Static<TSchema>) => EditRequest;
   },
-): AgentTool<TSchema> {
+): SchemaTool<TSchema> {
   return {
     name: input.name,
     label: input.label,
