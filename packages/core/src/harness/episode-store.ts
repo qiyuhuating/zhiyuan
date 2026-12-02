@@ -34,6 +34,9 @@ export class CreativeEpisodeStore {
     this.db = new DatabaseSync(path);
     this.db.exec("PRAGMA busy_timeout = 5000");
     this.db.exec("PRAGMA journal_mode = WAL");
+    // Long tool loops append request snapshots. Checkpoint every 4096 pages
+    // (16 MiB with 4 KiB pages) without changing commit synchronization.
+    this.db.exec("PRAGMA wal_autocheckpoint = 4096");
     this.db.exec("PRAGMA foreign_keys = ON");
     try {
       this.initializeSchema();
@@ -58,9 +61,8 @@ export class CreativeEpisodeStore {
       INSERT INTO creative_episode_events (
         episode_id, seq, timestamp, type, work_id, capability_id, action_id, payload_json
       )
-      SELECT episode_id, (SELECT COALESCE(MAX(seq), -1) + 1 FROM creative_episode_events WHERE episode_id = creative_episodes.episode_id),
-             ?, ?, ?, ?, ?, ?
-      FROM creative_episodes WHERE episode_id = ?
+      VALUES (?, (SELECT COALESCE(MAX(seq), -1) + 1 FROM creative_episode_events WHERE episode_id = ?),
+              ?, ?, ?, ?, ?, ?)
       RETURNING seq
     `);
   }
@@ -106,17 +108,28 @@ export class CreativeEpisodeStore {
       seq: 0,
       timestamp,
     });
-    const row = this.insertEvent.get(
-      event.timestamp,
-      event.type,
-      event.workId,
-      event.capabilityId ?? null,
-      event.actionId ?? null,
-      JSON.stringify(event.payload),
-      event.episodeId,
-    ) as {seq:number}|undefined;
-    if(!row)throw new Error(`Unknown creative episode: ${event.episodeId}`);
-    return {...event,seq:row.seq};
+    // VALUES avoids staging the whole payload in a temporary table when the
+    // sequence subquery reads from the same table we are appending to.
+    try {
+      const row = this.insertEvent.get(
+        event.episodeId,
+        event.episodeId,
+        event.timestamp,
+        event.type,
+        event.workId,
+        event.capabilityId ?? null,
+        event.actionId ?? null,
+        JSON.stringify(event.payload),
+      ) as {seq:number} | undefined;
+      if (!row) throw new Error("Creative episode event was not inserted");
+      return {...event,seq:row.seq};
+    } catch (error) {
+      // SQLITE_CONSTRAINT_FOREIGNKEY. The event belongs to exactly one parent.
+      if (error instanceof Error && "errcode" in error && error.errcode === 787) {
+        throw new Error(`Unknown creative episode: ${event.episodeId}`, {cause:error});
+      }
+      throw error;
+    }
   }
 
   /** Atomically record evidence from a single causal boundary. */
