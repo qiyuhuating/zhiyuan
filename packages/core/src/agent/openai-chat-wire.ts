@@ -57,33 +57,57 @@ export function toOpenAIChatMessages(context:Context):WireMessage[]{
 
 // Host-certified projections are frozen and bounded by the owning session.
 // Weak keys make the cache disappear when a projection is released.
-const wireFrames=new WeakMap<Message,string|null>();
+const wireFrames=new WeakMap<Message,Buffer|null>();
 
-function encodeMessage(message:Message):string|null {
+function encodeMessage(message:Message):Buffer|null {
   const certified=certifiedAuditMessage(message)!==undefined;
   if(certified){
     const cached=wireFrames.get(message);
     if(cached!==undefined)return cached;
   }
   const projected=projectMessage(message);
-  const encoded=projected?JSON.stringify(projected):null;
-  if(certified&&(encoded===null||encoded.length<=256*1024))wireFrames.set(message,encoded);
+  const encoded=projected?Buffer.from(JSON.stringify(projected),"utf8"):null;
+  if(certified&&(encoded===null||encoded.byteLength<=256*1024))wireFrames.set(message,encoded);
   return encoded;
 }
 
 /** Serialize the actual request with exact property order. Reuse only frozen,
  * certified message fragments; mutable or third-party values are re-encoded. */
-export function encodeOpenAIChatRequest(payload:Record<string,unknown>,context:Context):string {
-  const frames:string[]=[];
-  if(context.systemPrompt?.trim())frames.push(JSON.stringify({role:"system",content:context.systemPrompt}));
-  for(const message of context.messages){
-    const frame=encodeMessage(message);
-    if(frame!==null)frames.push(frame);
-  }
-  const fields:string[]=[];
+export function encodeOpenAIChatRequest(payload:Record<string,unknown>,context:Context):Buffer<ArrayBuffer> {
+  const chunks:(Buffer|string)[]=[];
+  let bytes=0;
+  const append=(chunk:Buffer|string)=>{
+    chunks.push(chunk);bytes+=typeof chunk==="string"?Buffer.byteLength(chunk):chunk.byteLength;
+  };
+  append("{");
+  let first=true;
   for(const key of Object.keys(payload)){
-    const value=key==="messages"?"["+frames.join(",")+"]":JSON.stringify(payload[key]);
-    if(value!==undefined)fields.push(JSON.stringify(key)+":"+value);
+    if(key!=="messages"){
+      const value=JSON.stringify(payload[key]);
+      if(value===undefined)continue;
+      append((first?"":",")+JSON.stringify(key)+":"+value);
+    }else{
+      append((first?"":",")+JSON.stringify(key)+":[");
+      let firstMessage=true;
+      const frame=(data:Buffer)=>{
+        if(!firstMessage)append(",");
+        append(data);firstMessage=false;
+      };
+      if(context.systemPrompt?.trim())frame(Buffer.from(JSON.stringify({role:"system",content:context.systemPrompt})));
+      for(const message of context.messages){
+        const data=encodeMessage(message);
+        if(data!==null)frame(data);
+      }
+      append("]");
+    }
+    first=false;
   }
-  return "{"+fields.join(",")+"}";
+  append("}");
+  const body=Buffer.allocUnsafe(bytes);
+  let offset=0;
+  for(const chunk of chunks){
+    offset+=typeof chunk==="string"?body.write(chunk,offset,"utf8"):chunk.copy(body,offset);
+  }
+  if(offset!==bytes)throw new Error("OpenAI request encoding length mismatch");
+  return body;
 }

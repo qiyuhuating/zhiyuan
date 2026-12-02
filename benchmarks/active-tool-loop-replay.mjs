@@ -54,6 +54,17 @@ if(process.argv[2]==="worker"){
     previous=now;
     setImmediate(probe);
   };
+  const profileDir=process.env.ZHIYUAN_V8_PROFILE_DIR;
+  let profiler;
+  if(profileDir){
+    await mkdir(profileDir,{recursive:true});
+    const {Session}=await import("node:inspector/promises");
+    profiler=new Session();profiler.connect();
+    await profiler.post("Profiler.enable");
+    await profiler.post("Profiler.setSamplingInterval",{interval:100});
+    await profiler.post("HeapProfiler.startSampling",{samplingInterval:16384,includeObjectsCollectedByMajorGC:true,includeObjectsCollectedByMinorGC:true});
+    await profiler.post("Profiler.start");
+  }
   const initial=process.memoryUsage();
   loop.enable();
   await new Promise(resolve=>setImmediate(resolve));
@@ -88,6 +99,18 @@ if(process.argv[2]==="worker"){
   const gcOverlappingStalls=stalls.filter(stall=>naturalGc.some(gc=>gc.start<stall.start+stall.duration&&gc.start+gc.duration>stall.start)).length;
   const peakRssMiB=process.resourceUsage().maxRSS/1024;
   const naturalHeapMiB=liveHeapMiB;
+  if(profiler){
+    const prefix=join(profileDir,scope+"-"+process.pid);
+    const {profile:cpu}=await profiler.post("Profiler.stop");
+    const {profile:heap}=await profiler.post("HeapProfiler.stopSampling");
+    profiler.disconnect();
+    await writeFile(prefix+".cpuprofile",JSON.stringify(cpu));
+    await writeFile(prefix+".heapprofile",JSON.stringify(heap));
+    if(process.env.ZHIYUAN_V8_HEAP_SNAPSHOT==="1"){
+      const {writeHeapSnapshot}=await import("node:v8");
+      writeHeapSnapshot(prefix+".heapsnapshot");
+    }
+  }
   global.gc?.();
   liveHeapMiB=process.memoryUsage().heapUsed/1048576;
   const loopP99Ms=loop.percentile(99)/1e6,loopMaxMs=loop.max/1e6;
