@@ -105,7 +105,7 @@ export async function createCachedAgent(resolved:ResolvedAgentSession):Promise<C
     projectReadResult: (capabilityId, actionId, parameters, result) => {
       const artifactRead = typeof (parameters as { artifactId?: unknown })?.artifactId === "string";
       return capabilityId === "workspace" && (actionId === "retrieve_material" || (actionId === "read" && (!allowSystemFileRead || artifactRead)))
-        ? toolArchive.project(result, config.historyScope === "window") : Promise.resolve(result);
+        ? toolArchive.project(result, config.historyScope === "window", true) : Promise.resolve(result);
     },
     includeAction: (capabilityId, action) => {
       if (executionMode === "plan" && action.risk !== "read") return false;
