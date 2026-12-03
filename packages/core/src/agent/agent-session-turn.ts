@@ -271,6 +271,7 @@ export async function executeCachedAgentTurn(resolved:ResolvedAgentSession,cache
       const failedError=errorMessage;
       await bestEffortTurnCleanup("Cannot persist turn failure",()=>persistFailure(failedError));
       await bestEffortTurnCleanup("Cannot finalize failed episode",()=>finishEpisode(turnAborted?"cancelled":"failed"));
+      cached.currentEpisode=null;
       await bestEffortTurnCleanup("Cannot evict failed Agent",()=>removeCachedAgentAsync(cacheKey));
     } else {
       const committed = await appendAgentTranscriptEvent(projectRoot, sessionId, (seq) => ({
@@ -304,6 +305,7 @@ export async function executeCachedAgentTurn(resolved:ResolvedAgentSession,cache
     await bestEffortTurnCleanup("Cannot persist turn failure",()=>persistFailure(failure instanceof Error?failure.message:String(failure)));
     if(transcriptTerminal!=="committed")
       await bestEffortTurnCleanup("Cannot finalize failed episode",()=>finishEpisode(isAbortLike(failure)?"cancelled":"failed"));
+    cached.currentEpisode=null;
     await bestEffortTurnCleanup("Cannot evict failed Agent",()=>removeCachedAgentAsync(cacheKey));
     throw failure;
   } finally {

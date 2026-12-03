@@ -8,14 +8,14 @@ import {EPISODE_INSERT_SQL} from "../harness/episode-schema.js";
 import {CreativeEpisodeStore} from "../harness/episode-store.js";
 import type {CreativeEpisodeEvent} from "../harness/contracts.js";
 
-it.each(["before-transaction","after-commit"] as const)(
-  "keeps the writer usable after a real Worker exit %s without replaying uncertain writes",async(fault)=>{
+it.each(["before-transaction","after-commit","withhold-reply"] as const)(
+  "keeps the writer usable after the Worker fault %s without replaying uncertain writes",async(fault)=>{
     const root=await mkdtemp(join(tmpdir(),"episode-worker-loss-"));
     const path=join(root,"episodes.db"),store=new CreativeEpisodeStore(path);
     let starts=0;
     const writer=new EpisodeWriter(path,EPISODE_INSERT_SQL,(url,options)=>++starts===1
       ? new Worker(new URL("./helpers/episode-worker-fault.ts",import.meta.url),{...options,workerData:{...options.workerData,fault}})
-      : new Worker(url,options));
+      : new Worker(url,options),1_000);
     const text="不可重复写入的证据".repeat(900);
     const event=(marker:string):CreativeEpisodeEvent=>({
       version:2,seq:0,episodeId:"episode",workId:null,type:"model-call-started",
@@ -28,13 +28,14 @@ it.each(["before-transaction","after-commit"] as const)(
       await Promise.resolve(); // FIFO pump posts the first batch before the second admission.
       const second=writer.append([event("queued")]).catch((e:unknown)=>e);
       const [active,queued]=await Promise.all([first,second]);
-      expect(rows()).toEqual(fault==="after-commit"?[{marker:"active",text}]:[]);
+      expect(rows()).toEqual(fault!=="before-transaction"?[{marker:"active",text}]:[]);
       expect(active).toMatchObject({code:"EPISODE_WRITE_OUTCOME_UNKNOWN"});
+      if(fault==="withhold-reply")expect(active).toMatchObject({cause:{message:expect.stringContaining("within 1000 ms")}});
       expect(queued).toMatchObject({code:"EPISODE_WRITE_NOT_DISPATCHED"});
       await writer.append([event("fresh")]);
       expect(starts).toBe(2);
       expect(rows()).toEqual([
-        ...(fault==="after-commit"?[{marker:"active",text}]:[]),
+        ...(fault!=="before-transaction"?[{marker:"active",text}]:[]),
         {marker:"fresh",text},
       ]);
     }finally{

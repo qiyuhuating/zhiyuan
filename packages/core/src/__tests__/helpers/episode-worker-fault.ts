@@ -9,7 +9,10 @@ if(workerData.fault==="before-transaction"){
 }else{
   const post=port.postMessage.bind(port);
   port.postMessage=(response:EpisodeWriteResponse)=>{
-    if(response.timing&&!response.error)process.exit(72);
+    if(response.timing&&!response.error){
+      if(workerData.fault==="withhold-reply")return;
+      process.exit(72);
+    }
     post(response);
   };
 }

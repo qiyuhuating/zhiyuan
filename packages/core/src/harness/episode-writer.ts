@@ -22,6 +22,7 @@ const MAX_BYTES=64*1024*1024;
 const MAX_GROUPS=256;
 const BATCH_BYTES=4*1024*1024;
 const MAX_SNAPSHOT_UNITS=8*1024*1024;
+const REPLY_DEADLINE_MS=30_000;
 // Only ordinary data can cross the structured-clone boundary. Custom JSON
 // hooks, proxies, accessor properties, and unusual shapes retain the
 // synchronous store's original serialization behavior. Bound the traversal.
@@ -81,12 +82,14 @@ export class EpisodeWriter {
   private closed=false;
   private workerError?:Error;
   private activePosted=false;
+  private replyDeadline?:ReturnType<typeof setTimeout>;
   private readonly wire=new AuditWireEncoder();
 
   constructor(
     private readonly path:string,
     private readonly sql:string,
     private readonly createWorker:(url:URL,options:WorkerOptions)=>Worker=(url,options)=>new Worker(url,options),
+    private readonly replyDeadlineMs=REPLY_DEADLINE_MS,
   ){}
 
   prepare():void{
@@ -225,13 +228,28 @@ export class EpisodeWriter {
       // From this boundary onward, never infer rollback from a lost reply.
       this.activePosted=true;
       worker.postMessage(request, transfer);
+      // Reuse one unreferenced timer during a write burst. When it fires
+      // after an idle period there is no in-flight operation to interrupt.
+      this.replyDeadline??=setTimeout(()=>{
+        this.replyDeadline=undefined;
+        if(this.worker===worker&&this.activePosted&&!this.workerError)this.stopWorker(
+          new Error("Episode persistence Worker did not acknowledge the batch within "+this.replyDeadlineMs+" ms."),
+        );
+      },this.replyDeadlineMs).unref();
+      this.replyDeadline.refresh();
       // The worker now owns the payload; retain only receipt metadata and
       // uncommitted dictionary candidates on the main thread.
       for(const job of this.active)job.rows=[];
     }catch(error){this.stopWorker(error);}
   }
 
+  private clearReplyDeadline():void{
+    if(this.replyDeadline)clearTimeout(this.replyDeadline);
+    this.replyDeadline=undefined;
+  }
+
   private stopWorker(cause:unknown):void{
+    this.clearReplyDeadline();
     const error=cause instanceof Error?cause:new Error(String(cause));
     const worker=this.worker;
     if(!worker){this.resetEpoch(error);return;}
@@ -240,18 +258,18 @@ export class EpisodeWriter {
   }
 
   private resetEpoch(cause:Error):void{
+    this.clearReplyDeadline();
     const notDispatched=Object.assign(new Error("Episode write was not dispatched.",{cause}),
       {code:"EPISODE_WRITE_NOT_DISPATCHED"});
     const unknown=Object.assign(new Error("Episode write was not acknowledged; inspect the ledger before retrying.",{cause}),
       {code:"EPISODE_WRITE_OUTCOME_UNKNOWN"});
     const readInterrupted=Object.assign(new Error("Episode read was interrupted.",{cause}),
       {code:"EPISODE_READ_INTERRUPTED"});
-    for(const job of this.active){
-      job.reject(!this.activePosted?notDispatched:job.control&&"readEpisode" in job.control?readInterrupted:unknown);
-    }
+    const isRead=(job:WriteJob)=>job.control&&"readEpisode" in job.control;
+    for(const job of this.active)job.reject(isRead(job)?readInterrupted:this.activePosted?unknown:notDispatched);
     // Queued snapshots may refer to old Worker-local string IDs. They were
     // not submitted, but cannot be sent unchanged into the replacement.
-    for(const job of this.queued)job.reject(notDispatched);
+    for(const job of this.queued)job.reject(isRead(job)?readInterrupted:notDispatched);
     this.worker=undefined;this.workerError=undefined;
     this.active=[];this.queued=[];this.activePosted=false;this.bytes=0;
     this.window=8;this.commitMs=0;this.resetAuditWhenIdle=false;this.wire.clear();
@@ -260,6 +278,7 @@ export class EpisodeWriter {
   private takeWorkerForClose():Worker|undefined{
     if(this.active.length||this.queued.length)throw new Error("Await episode persistence before closing the store.");
     this.closed=true;
+    this.clearReplyDeadline();
     const worker=this.worker;this.worker=undefined;
     return worker;
   }
