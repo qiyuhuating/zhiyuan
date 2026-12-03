@@ -103,3 +103,29 @@ These measurements do not guarantee faster cold empty sessions.
 This verification covers Worker and Studio process boundaries and local
 fixtures. It is not a power-loss durability test or a Windows/WebView2
 release sign-off.
+
+## Verified cloud regression results
+
+- Final Linux Node 26.14.0 workspace: build and typecheck passed.
+  Core 845, Studio 318, CLI 91 tests passed (1,254 total). Installed
+  packages exercised CLI init, Studio HTTP and assets, HTTP replay
+  protection, and the Agent tool loop.
+- 720 injected Worker failure boundaries over one database: all 721
+  Worker starts proceeded as expected, and reopen found exactly 1,081
+  retained events with identical payloads and no invented queued events.
+  Integrity and foreign-key checks passed. This is not a general
+  resource-leak proof.
+- Six concurrent Studio sessions completed 864 requests, with 16 server
+  recreations. The 96 duplicated HTTP requests did not call the model
+  or append another transcript request.
+- Separate operating-system process test: discard the response body,
+  send SIGKILL to the local test Studio child, start a new child, and
+  retransmit the original request ID. Over 36 such cycles, exactly 36
+  model calls and 36 transcript commits were observed. Every duplicate
+  got 409 and the exact saved answer was still readable. Reproduce on
+  POSIX with `node benchmarks/studio-process-recovery.mjs STUDIO_DIST CORE_DIST`.
+
+The frozen mixed-format audit reader performance work lives in a separate
+candidate. Do not infer an end-to-end write speedup from paginated read
+timings; the five-millisecond main-loop target was not stable across all
+long workloads.
