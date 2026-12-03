@@ -144,3 +144,30 @@ and RSS from 445.8 to 371.4 MiB. This separates collected JS allocation
 from remaining process residency; it does not prove either a native
 leak or a memory reduction. Production paths do not force garbage
 collection.
+
+## Remaining performance and recovery work
+
+The loopback replay compared 120 independent processes across 128, 256
+and 512 tool calls. All arms agreed on tool output digests, request byte
+counts and call counts; 128-call diagnostic request body hashes also
+matched. Linux replay timings were mixed. In a matched before/after
+watchdog check (four 256-call processes per arm and scope), full-history
+tool P95 was 22.56 → 29.73 ms and window P95 was 26.34 → 25.24 ms.
+These observations do not isolate a stable causal penalty or gain;
+full-history main-loop P99 did not consistently clear 5 ms.
+
+In separate 256-call main-isolate V8 profiles, generic audit traversal,
+native serialization, OpenAI chat message encoding and garbage collection
+were hot. That points to repeated producer-side history work and
+allocation as the next profiling target, not another disk-read rewrite.
+The setImmediate diagnostic overlapped GC with only 44–53 of 550–636
+full-mode gaps; this does not identify the cause of every long gap.
+A separate queue soak closed all 450 intentionally stalled Hono stream
+subscriptions, delivered 39,150 ordered frames to healthy subscriptions
+and found no serialization after subscribers detached.
+
+A confirmed production workflow can still produce a successful initial
+action followed by a thrown continuation failure. Verify that compound
+outcome independently before claiming that every production workflow
+is replay-safe. No multi-process writer lease or power-cut durability
+guarantee was introduced.
