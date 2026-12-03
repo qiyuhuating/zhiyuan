@@ -1411,6 +1411,35 @@ describe("chat message actions", () => {
     await newSend;
   });
 
+  it("restores an acknowledged replay and never offers an unconfirmed write as a retry",async()=>{
+    const store=createTestStore();
+    const sessionId=store.getState().createDraftSession(null,"chat");
+    store.getState().setSelectedModel("fixture-model","custom:fixture");
+    const session={sessionId,bookId:null,sessionKind:"chat" as const,messages:[
+      {role:"user",content:"Continue.",timestamp:10},
+      {role:"assistant",content:"Saved answer.",timestamp:20},
+    ] as SessionMessage[]};
+    let code="CHAT_REQUEST_REPLAYED",sends=0;
+    fetchJson.mockImplementation(async(path)=>{
+      if(path==="/sessions")return {session:{...session,messages:[]}};
+      if(path==="/agent"){
+        sends++;
+        throw Object.assign(new Error("fixture terminal response"),{payload:{error:{code}}});
+      }
+      return {session,chatRequest:{sessionId,requestId:"persisted",startedAt:10,status:"completed"}};
+    });
+    await store.getState().sendMessage(sessionId,"Continue.");
+    await store.getState().retryLastSend(sessionId);
+    expect(sends).toBe(1);
+    expect(store.getState().sessions[sessionId]).toMatchObject({lastFailedSend:undefined,isChatStreaming:false});
+    expect(store.getState().sessions[sessionId]?.messages.map(m=>m.content)).toEqual(["Continue.","Saved answer."]);
+    code="ACTION_EFFECT_UNCONFIRMED";
+    await store.getState().sendMessage(sessionId,"Modify this Work.");
+    expect(store.getState().sessions[sessionId]?.lastFailedSend).toBeUndefined();
+    await store.getState().retryLastSend(sessionId);
+    expect(sends).toBe(2);
+  });
+
   it("recovers a detached chat from server state, prevents duplicate sends, and restores stop after refresh", async () => {
     const store = createTestStore();
     const sessionId = store.getState().createDraftSession(null, "chat");
