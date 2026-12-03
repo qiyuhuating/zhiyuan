@@ -176,3 +176,11 @@ The built desktop server bundle was additionally exercised on Linux
 through its own authorized bootstrap and delegated Agent route. Losing
 the first reply and recreating the bundle server did not start another
 model call. This does not validate the Tauri shell or WebView2 on Windows.
+
+A final concurrent restart check repeated 36 real Studio child exits,
+this time killing each child while the successful HTTP response body
+was still unread, then issuing three simultaneous duplicate POSTs to
+its successor. All 108 duplicates were refused, the original result
+was recoverable, and there were exactly 36 model calls and transcript
+commits. The remote PR #18 head was rechecked at the original baseline;
+all development changes remain on local cloud branches.
