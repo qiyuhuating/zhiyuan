@@ -137,6 +137,7 @@ export async function executeCachedAgentTurn(resolved:ResolvedAgentSession,cache
   cached.turnCompletion = undefined;
   cached.hasDelivery = config.resumeAction?.result.status === "success";
   cached.deliveryFailed = false;
+  cached.actionPersistenceError=undefined;
   cached.artifactDeliveries = new TurnArtifactDeliveries();
   if (config.resumeAction) cached.artifactDeliveries.observe(config.resumeAction.result, config.resumeAction.parameters);
   let episodeFinished = false;
@@ -245,6 +246,9 @@ export async function executeCachedAgentTurn(resolved:ResolvedAgentSession,cache
       }
     }));
 
+    // Pi can coalesce a tool failure into an aborted assistant turn. Keep the
+    // host's stronger persistence result rather than reporting generic abort.
+    if(cached.actionPersistenceError)throw cached.actionPersistenceError;
     config.signal?.throwIfAborted();
     finalAssistant = lastAssistantMessage(agent.state.messages);
     const messages=agent.state.messages;
@@ -296,11 +300,12 @@ export async function executeCachedAgentTurn(resolved:ResolvedAgentSession,cache
       }
     }
   } catch (error) {
-    await bestEffortTurnCleanup("Cannot persist turn failure",()=>persistFailure(error instanceof Error?error.message:String(error)));
+    const failure=cached.actionPersistenceError??error;
+    await bestEffortTurnCleanup("Cannot persist turn failure",()=>persistFailure(failure instanceof Error?failure.message:String(failure)));
     if(transcriptTerminal!=="committed")
-      await bestEffortTurnCleanup("Cannot finalize failed episode",()=>finishEpisode(isAbortLike(error)?"cancelled":"failed"));
+      await bestEffortTurnCleanup("Cannot finalize failed episode",()=>finishEpisode(isAbortLike(failure)?"cancelled":"failed"));
     await bestEffortTurnCleanup("Cannot evict failed Agent",()=>removeCachedAgentAsync(cacheKey));
-    throw error;
+    throw failure;
   } finally {
     config.signal?.removeEventListener("abort", abortContainingWorkflow);
     cached.currentEpisode = null;

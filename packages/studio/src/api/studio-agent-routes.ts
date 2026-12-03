@@ -1,7 +1,7 @@
 import { isConfirmedProductionAction } from "../shared/confirmed-production.js";
 import { randomUUID } from "node:crypto";
 import { ApiError } from "./errors.js";
-import { type ChatAttachmentPayload, type StudioCompletionStatus } from "../shared/session-request.js";
+import { isUnconfirmedActionFailure, type ChatAttachmentPayload, type StudioCompletionStatus } from "../shared/session-request.js";
 import { broadcast } from "./studio-event-bus.js";
 import { isTextChatModelId, normalizeServiceConfig, serviceConfigKey } from "./service-read.js";
 import { PipelineRunner, ServiceApiKeyNotFoundError, SessionAlreadyBoundError, createAndPersistBookSession, createBuiltInWorkProfileRegistry, createLLMClient, listModelsForService, loadBookSession, loadSecrets, resolveServiceModel, resolveSessionHarnessBinding, type ResolvedModel } from "@actalk/inkos-core";
@@ -98,7 +98,8 @@ export function registerAgentRoutes(app:Hono,root:string,state:StateManager,pipe
         error,
         completionStatus: response?.completionStatus,
       };
-      if (request.snapshot.status !== "failed") request.snapshot = { ...request.snapshot, retry: undefined };
+      if (request.snapshot.status!=="failed" || isUnconfirmedActionFailure(error?.code))
+        request.snapshot={...request.snapshot,retry:undefined};
       if (!deletedSessionIds.has(sessionId)) {
         try{await chatRequestStore.save(request.snapshot);}
         catch(error){

@@ -393,7 +393,7 @@ it("does not manufacture a failure receipt after a mutation whose completion aud
     const handle=runtime.startEpisode({profileId:"script",episodeId:"episode-uncertain",mode:"goal"});
     observer.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON creative_episode_events WHEN NEW.type='action-completed' BEGIN SELECT RAISE(ABORT,'fixture receipt rejected'); END;");
     await expect(runtime.executeAction({handle,capabilityId:"script",actionId:"commit",parameters:{},source:"explicit",confirmed:true}))
-      .rejects.toMatchObject({name:"EpisodePersistenceError",message:expect.stringContaining("fixture receipt rejected")});
+      .rejects.toMatchObject({name:"EpisodePersistenceError",code:"ACTION_EFFECT_UNCONFIRMED",message:expect.stringContaining("fixture receipt rejected")});
     expect(await readFile(join(root,"committed.txt"),"utf8")).toBe("committed");
     expect(episodes.listEvents(handle.episode.id).map(event=>event.type)).toEqual(["episode-started","action-started"]);
     runtime.finishEpisode(handle,"failed");

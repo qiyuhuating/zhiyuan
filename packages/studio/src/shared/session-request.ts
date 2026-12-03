@@ -76,3 +76,8 @@ export interface StudioChatRequestSnapshot {
   readonly retry?: FailedSendRecord;
   readonly error?: { readonly code: string; readonly message: string };
 }
+
+/** An ambiguous action cannot have an automatic retry affordance. */
+export function isUnconfirmedActionFailure(code:unknown):code is "ACTION_EFFECT_UNCONFIRMED"|"EPISODE_WRITE_OUTCOME_UNKNOWN"{
+  return code==="ACTION_EFFECT_UNCONFIRMED"||code==="EPISODE_WRITE_OUTCOME_UNKNOWN";
+}

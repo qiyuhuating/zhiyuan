@@ -1,3 +1,4 @@
+import { isUnconfirmedActionFailure } from "../shared/session-request.js";
 import { summarizeToolResult } from "../shared/tool-result.js";
 import { confirmedCapabilityBinding, type RequestedIntent, type SessionKind } from "@actalk/inkos-core";
 import { ApiError } from "./errors.js";
@@ -56,6 +57,12 @@ export function formatAgentFailure(
   if (error instanceof Error && error.name === "BookWriteLockError") {
     return { code: "BOOK_BUSY", message, status: 409 };
   }
+  const code=(error as {code?:unknown}|null)?.code;
+  if(isUnconfirmedActionFailure(code)){
+    return {code,status:409,message:pick(lang,
+      "无法确认这次操作的回执。请先刷新会话并核对已保存的作品，避免重复执行。",
+      "The operation could not be confirmed. Reload this session and check the saved Work before trying again.")};
+  }
   if (origin === "model") {
     return { code: "AGENT_LLM_ERROR", message, status: 502 };
   }
@@ -71,7 +78,7 @@ export function formatAgentActionFailure(
   lang: StudioLanguage,
 ): { readonly code: string; readonly message: string; readonly status: 409 | 500 } {
   const failure = formatAgentFailure(error, lang, "host");
-  return failure.code === "BOOK_BUSY"
+  return failure.status===409
     ? { code: failure.code, message: failure.message, status: 409 }
     : { code: failure.code, message: failure.message, status: 500 };
 }
