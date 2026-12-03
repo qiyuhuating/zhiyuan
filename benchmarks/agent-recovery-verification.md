@@ -107,7 +107,7 @@ release sign-off.
 ## Verified cloud regression results
 
 - Final Linux Node 26.14.0 workspace: build and typecheck passed.
-  Core 845, Studio 318, CLI 91 tests passed (1,254 total). Installed
+  Core 845, Studio 319, CLI 91 tests passed (1,255 total). Installed
   packages exercised CLI init, Studio HTTP and assets, HTTP replay
   protection, and the Agent tool loop.
 - 720 injected Worker failure boundaries over one database: all 721
@@ -129,3 +129,18 @@ The frozen mixed-format audit reader performance work lives in a separate
 candidate. Do not infer an end-to-end write speedup from paginated read
 timings; the five-millisecond main-loop target was not stable across all
 long workloads.
+
+
+The final Studio confirmation error adapter also retains the bounded
+unknown-effect cause from a task wrapper. On a secondary failure while
+saving a failed task snapshot, the originating error survives instead
+of being replaced by the snapshot write error.
+
+An additional diagnostic ran 1,920 requests across eight sessions and
+27 server recreations, suppressing all 216 retransmissions. In that
+synthetic process, after stopping Studio and disposing cached agents,
+two explicit GC cycles changed used V8 heap from 217.2 to 42.6 MiB
+and RSS from 445.8 to 371.4 MiB. This separates collected JS allocation
+from remaining process residency; it does not prove either a native
+leak or a memory reduction. Production paths do not force garbage
+collection.
