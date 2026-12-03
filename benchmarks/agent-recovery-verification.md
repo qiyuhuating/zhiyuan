@@ -171,3 +171,8 @@ action followed by a thrown continuation failure. Verify that compound
 outcome independently before claiming that every production workflow
 is replay-safe. No multi-process writer lease or power-cut durability
 guarantee was introduced.
+
+The built desktop server bundle was additionally exercised on Linux
+through its own authorized bootstrap and delegated Agent route. Losing
+the first reply and recreating the bundle server did not start another
+model call. This does not validate the Tauri shell or WebView2 on Windows.
