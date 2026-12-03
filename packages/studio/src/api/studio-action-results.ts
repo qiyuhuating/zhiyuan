@@ -48,6 +48,18 @@ export function validateAgentActionExecution(args: {
   return undefined;
 }
 
+function unconfirmedCause(error:unknown):"ACTION_EFFECT_UNCONFIRMED"|"EPISODE_WRITE_OUTCOME_UNKNOWN"|undefined{
+  // A confirmed production action wraps its error with the task card.
+  // Preserve the host's uncertainty without trusting arbitrary cause chains.
+  for(let depth=0;depth<5;depth++){
+    if(!error||typeof error!=="object")return undefined;
+    const code=(error as {code?:unknown}).code;
+    if(isUnconfirmedActionFailure(code))return code;
+    if(!(error instanceof Error))return undefined;
+    error=error.cause;
+  }
+}
+
 export function formatAgentFailure(
   error: unknown,
   lang: StudioLanguage = "zh",
@@ -57,8 +69,8 @@ export function formatAgentFailure(
   if (error instanceof Error && error.name === "BookWriteLockError") {
     return { code: "BOOK_BUSY", message, status: 409 };
   }
-  const code=(error as {code?:unknown}|null)?.code;
-  if(isUnconfirmedActionFailure(code)){
+  const code=unconfirmedCause(error);
+  if(code){
     return {code,status:409,message:pick(lang,
       "无法确认这次操作的回执。请先刷新会话并核对已保存的作品，避免重复执行。",
       "The operation could not be confirmed. Reload this session and check the saved Work before trying again.")};
