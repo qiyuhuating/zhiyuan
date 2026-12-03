@@ -69,3 +69,37 @@ continues; the browser reconnects and its existing snapshot mechanism can
 recover durable state. No promise is made to replay every live token.
 The tests separately hit the item and byte limits and verify healthy
 delivery and malformed-event isolation.
+
+## Reply deadlines and long-history Studio delivery
+
+The Worker uses one reusable, unreferenced 30-second reply timer during a
+burst. Expiry interrupts the Worker and uses the same unknown-outcome
+path as a lost reply; it does not conclude that SQL rolled back. Native
+work already in progress may still take time to unwind. A real Worker
+fixture commits, withholds the reply without exiting, and proves that a
+later write starts on a replacement and no uncertain row is replayed.
+
+An ordinary Studio response now uses one post-turn session projection
+both for its metadata and for title publication. Confirmed actions that
+can append more messages after their execution retain their explicit
+refresh. A late stop cannot relabel a successful handler result as
+cancelled, or make an unconfirmed mutation retryable.
+
+With the same built Core, six processes per Studio variant in ABBA
+order, and a one-call loopback model, HTTP medians were:
+
+| Prior saved transcript | Before (ms) | One post-turn projection (ms) |
+| --- | ---: | ---: |
+| 220 bytes | 134.33 | 142.02 |
+| 4.46 MiB | 392.63 | 256.25 |
+| 11.15 MiB | 562.98 | 453.55 |
+
+The long fixture retains failed, model-only records in the JSONL log
+without adding them to the prompt. The provider request sizes, results
+and saved titles matched. Reproduce with
+`node benchmarks/studio-long-history.mjs STUDIO_DIST CORE_DIST 64`.
+These measurements do not guarantee faster cold empty sessions.
+
+This verification covers Worker and Studio process boundaries and local
+fixtures. It is not a power-loss durability test or a Windows/WebView2
+release sign-off.
