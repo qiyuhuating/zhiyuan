@@ -6,7 +6,7 @@ import { AuditWireDecoder, type AuditWireValue } from "./audit-wire.ts";
 import {openEpisodeDatabase,ensureEpisodeSchema,recoverEpisodeOwners} from "./episode-schema.ts";
 import { parentPort, workerData } from "node:worker_threads";
 import { performance } from "node:perf_hooks";
-import type { EpisodeRecord, EpisodeWriteRequest, EpisodeWriteResponse } from "./episode-writer.js";
+import type { EpisodeReceiptProof, EpisodeRecord, EpisodeWriteRequest, EpisodeWriteResponse } from "./episode-writer.js";
 
 const port=parentPort!;
 const {path,sql,shutdown}=workerData as {path:string;sql:string;shutdown:SharedArrayBuffer};
@@ -23,6 +23,24 @@ function prepareStatements(db:DatabaseSync){
   const readEpisode=db.prepare("SELECT episode_id AS id,work_id AS workId,profile_id AS profileId,status,started_at AS startedAt,completed_at AS completedAt FROM creative_episodes WHERE episode_id=?");
   return { insert,putFragment,markEncoded,linkFragments,startEpisode,finishEpisode,readBinding,bindEpisode,readEpisode };
 }
+/** Rare recovery path: one SQLite snapshot proves both the exact receipt
+ * and its episode binding. Never treat current status alone as a receipt. */
+function readProvenEpisode(db:DatabaseSync,proof:EpisodeReceiptProof):EpisodeRecord|undefined{
+  const [timestamp,type,workId,capabilityId,actionId,payload,episodeId]=proof.row;
+  return db.prepare(`
+    SELECT ep.episode_id AS id,ep.work_id AS workId,ep.profile_id AS profileId,
+      ep.status,ep.started_at AS startedAt,ep.completed_at AS completedAt
+    FROM creative_episodes ep WHERE ep.episode_id=? AND 1=(
+      SELECT count(*) FROM (
+        SELECT 1 FROM creative_episode_events e WHERE e.episode_id=ep.episode_id
+          AND e.type=? AND e.timestamp=? AND e.capability_id IS ? AND e.action_id IS ?
+          AND e.work_id IS (CASE WHEN ? THEN ep.work_id ELSE ? END)
+          AND e.payload_json=? LIMIT 2
+      )
+    )`).get(episodeId,type,timestamp,capabilityId,actionId,Number(proof.useEpisodeWorkId),workId,payload) as
+      EpisodeRecord|undefined;
+}
+
 let statements:ReturnType<typeof prepareStatements>|undefined;
 const audit=new AuditFragments();
 const wireDecoder=new AuditWireDecoder();
@@ -69,7 +87,8 @@ port.on("message",(request:EpisodeWriteRequest)=>{
     }
     if("readEpisode" in request){
       if(!statements){ensureEpisodeSchema(db!);statements=prepareStatements(db!);}
-      episode=statements.readEpisode.get(request.readEpisode) as EpisodeRecord|undefined;
+      episode=request.proof?readProvenEpisode(db!,request.proof)
+        :statements.readEpisode.get(request.readEpisode) as EpisodeRecord|undefined;
       port.postMessage({elapsedMs:performance.now()-started,episode} satisfies EpisodeWriteResponse);
       return;
     }
