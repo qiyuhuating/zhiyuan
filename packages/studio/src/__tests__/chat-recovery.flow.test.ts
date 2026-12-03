@@ -7,7 +7,13 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it, describe } from "vitest";
 import { readTranscriptEvents, evictAgentCache, createWorkManifest, saveWorkManifest, loadWorkManifest, syncWorkSourceArtifacts, createInitialWorkManifestWrite, commitAtomicFileSet } from "@actalk/inkos-core";
 import { createStudioServer } from "../api/server.js";
-import { ChatRequestStore } from "../api/chat-request-store.js";
+import { ChatRequestStore, settledChatStatus } from "../api/chat-request-store.js";
+
+it("keeps a completed response or ambiguous effect authoritative after a late stop",()=>{
+  expect(settledChatStatus(true,undefined)).toBe("completed");
+  expect(settledChatStatus(true,{code:"ACTION_EFFECT_UNCONFIRMED",message:"check the Work"})).toBe("failed");
+  expect(settledChatStatus(true,{code:"CHAT_REQUEST_FAILED",message:"stopped"})).toBe("cancelled");
+});
 
 it("retains a failed submission across server recreation and exposes an interrupted request without replaying it", async () => {
   const root = await mkdtemp(join(tmpdir(), "inkos-chat-recovery-"));
@@ -97,7 +103,8 @@ describe('agent-completion.flow', () => {
         model:"fixture-model",service:"custom:fixture"};
       const first = await app.request("/api/v1/agent", post(firstRequest));
       expect(first.status,await first.clone().text()).toBe(200);
-      expect(await first.json()).toMatchObject({ completionStatus: "answered", response: outcomes[0].message });
+      expect(await first.json()).toMatchObject({completionStatus:"answered",response:outcomes[0].message,
+        session:{title:"Explain a scene.",sessionId:session.sessionId}});
       // Simulate a client that did not receive this response, even across a server restart.
       const recreated=createStudioServer({} as never,root);
       const duplicate=await recreated.request("/api/v1/agent",post(firstRequest));

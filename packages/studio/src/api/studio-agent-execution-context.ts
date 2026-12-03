@@ -9,6 +9,7 @@ type Session=NonNullable<Awaited<ReturnType<typeof loadBookSession>>>;
 interface ExecutionSession {
   current:Session;
   publishExecutionTarget:(session:Session)=>void;
+  publishTitleFromSnapshot:()=>void;
   refreshBookSessionFromTranscript:()=>Promise<void>;
 }
 interface StudioExecution {

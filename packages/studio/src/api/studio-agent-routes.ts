@@ -1,6 +1,7 @@
 import { isConfirmedProductionAction } from "../shared/confirmed-production.js";
 import { randomUUID } from "node:crypto";
 import { ApiError } from "./errors.js";
+import { settledChatStatus } from "./chat-request-store.js";
 import { isUnconfirmedActionFailure, type ChatAttachmentPayload, type StudioCompletionStatus } from "../shared/session-request.js";
 import { broadcast } from "./studio-event-bus.js";
 import { isTextChatModelId, normalizeServiceConfig, serviceConfigKey } from "./service-read.js";
@@ -93,7 +94,7 @@ export function registerAgentRoutes(app:Hono,root:string,state:StateManager,pipe
       } : c.res.status >= 400 ? { code: "CHAT_REQUEST_FAILED", message: `Request failed (HTTP ${c.res.status}).` } : undefined;
       const { toolExecutions: _completedTools, ...identity } = request.snapshot;
       request.snapshot = { ...identity,
-        status: request.controller.signal.aborted ? "cancelled" : error ? "failed" : "completed",
+        status:settledChatStatus(request.controller.signal.aborted,error),
         completedAt: Date.now(),
         error,
         completionStatus: response?.completionStatus,
@@ -311,17 +312,16 @@ export function registerAgentRoutes(app:Hono,root:string,state:StateManager,pipe
       const streamSessionId = loadedBookSession.sessionId;
       const titleBeforeRun = bookSession.title;
       let sessionTitleBroadcasted = false;
-      const refreshBookSessionFromTranscript = async (): Promise<void> => {
-        // 会话已删除：磁盘上没有 transcript 可刷，也不该再广播它的标题。
-        if (deletedSessionIds.has(bookSession.sessionId)) return;
-        const refreshed = await loadBookSession(root, bookSession.sessionId);
-        if (refreshed) {
-          bookSession = refreshed;
+      const publishTitleFromSnapshot=()=>{
+        if(!deletedSessionIds.has(bookSession.sessionId)&&!sessionTitleBroadcasted&&titleBeforeRun===null&&bookSession.title){
+          broadcast("session:title",{sessionId:bookSession.sessionId,title:bookSession.title});
+          sessionTitleBroadcasted=true;
         }
-        if (!sessionTitleBroadcasted && titleBeforeRun === null && bookSession.title) {
-          broadcast("session:title", { sessionId: bookSession.sessionId, title: bookSession.title });
-          sessionTitleBroadcasted = true;
-        }
+      };
+      const refreshBookSessionFromTranscript=async():Promise<void>=>{
+        if(deletedSessionIds.has(bookSession.sessionId))return;
+        bookSession=await loadBookSession(root,bookSession.sessionId)??bookSession;
+        publishTitleFromSnapshot();
       };
 
       // Resolve model — multi-service resolution
@@ -448,7 +448,7 @@ export function registerAgentRoutes(app:Hono,root:string,state:StateManager,pipe
         bookIdForSettings: activeBookId ?? undefined,
         ...(confirmedTaskId ? { executionIdForSSE: confirmedTaskId } : {}),
       }));
-      const session={get current(){return bookSession;},set current(value){bookSession=value;},publishExecutionTarget,refreshBookSessionFromTranscript};
+      const session={get current(){return bookSession;},set current(value){bookSession=value;},publishExecutionTarget,publishTitleFromSnapshot,refreshBookSessionFromTranscript};
       const execution={root,state,instruction,agentBookId,streamSessionId,sessionKind,model,agentApiKey,pipelineClient,pipeline,surfaceLanguage,actionPayload,requestedSkills,disabledSkills,playMode,session,sessionRuntime};
       if(confirmedIntent&&confirmedTaskId)return await executeStudioConfirmedRequest(c,{...execution,confirmedIntent,confirmedTaskId,sourceRequestId,configuredEntry,reqService,config,reqModel});
       return await executeStudioChatRequest(c,{...execution,chatRequest,profileId,workId,actionSource,requestedIntent,executionMode,attachments,collectedToolExecs,language,activeBookId});
