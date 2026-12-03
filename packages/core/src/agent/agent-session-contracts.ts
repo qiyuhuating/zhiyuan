@@ -109,6 +109,8 @@ export interface AgentSessionResult {
   compactedHistoryCount?: number;
   /** Upstream model error surfaced by pi-agent-core, if the final assistant turn failed. */
   errorMessage?: string;
+  /** Output is committed, but its secondary audit terminal receipt could not be confirmed. */
+  auditWarning?: {code:"EPISODE_FINALIZATION_UNCONFIRMED";episodeId:string};
   /** Profile that governed this turn. */
   profileId: string;
   /** Work bound to this turn, if any. */

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -69,6 +69,23 @@ describe("streamed transcript recovery index",()=>{
       await expect(readFile(transcriptIndexPath(root,sessionId,"sequence"))).rejects.toMatchObject({code:"ENOENT"});
       await expect(readFile(transcriptIndexPath(root,sessionId,"window"))).rejects.toMatchObject({code:"ENOENT"});
     }finally{await rm(root,{recursive:true,force:true});}
+  });
+
+  it("recovers and appends authoritative transcript entries when a derived index is unreadable",async()=>{
+    const root=await mkdtemp(join(tmpdir(),"inkos-transcript-index-fault-"));
+    const warning=vi.spyOn(process,"emitWarning").mockImplementation(()=>{});
+    try{
+      const events=request(1,"First committed turn.");
+      const path=transcriptPath(root,sessionId);
+      await mkdir(join(root,".inkos","sessions"),{recursive:true});
+      await writeFile(path,events.map(event=>JSON.stringify(event)).join("\n")+"\n");
+      await mkdir(transcriptIndexPath(root,sessionId,"sequence"),{recursive:true});
+      expect((await readTranscriptRevision(root,sessionId)).lastCommittedSeq).toBe(4);
+      await appendTranscriptSequenceEvents(root,sessionId,({nextSeq})=>request(nextSeq,"Still works."));
+      expect((await readTranscriptRevision(root,sessionId)).lastCommittedSeq).toBe(8);
+      expect((await readTranscriptEvents(root,sessionId)).filter(e=>e.type==="request_committed")).toHaveLength(2);
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining("Cannot read derived transcript index:"));
+    }finally{warning.mockRestore();await rm(root,{recursive:true,force:true});}
   });
 
   it("reads lossless byte-cursor pages across Unicode records and rejects a stale cursor",async()=>{

@@ -13,6 +13,12 @@ import { removeCachedAgentAsync } from "./agent-session-cache.js";
 import { appendAgentTranscriptEvent, assistantErrorMessage, attachmentImages, buildAttachmentUserBlock, currentTurnCompletion, ensureSessionCreatedEvent, extractTextFromAssistant, isAbortLike, lastAssistantMessage, messageTimestamp, resumedActionMessages, toolCallIdForMessage, transcriptRoleForMessage, turnHasObservableOutcome } from "./agent-session-messages.js";
 import type { ResolvedAgentSession } from "./agent-session-resolution.js";
 import type { CachedAgent } from "./agent-session-cache.js";
+import type { HarnessEpisodeHandle } from "../harness/runtime.js";
+
+async function bestEffortTurnCleanup(label:string,run:()=>Promise<unknown>):Promise<void>{
+  try{await run();}
+  catch(error){process.emitWarning(label+": "+String(error));}
+}
 export async function executeCachedAgentTurn(resolved:ResolvedAgentSession,cached:CachedAgent,userMessage:string):Promise<AgentSessionResult>{
   const {config,skillResolution,language,projectRoot,sessionId,bookId,sessionKind,model,executionMode,work,onEvent,cacheKey,currentRevision}=resolved;
   cached.lastActive = Date.now();
@@ -50,66 +56,82 @@ export async function executeCachedAgentTurn(resolved:ResolvedAgentSession,cache
     workId: cached.workId,
     input: promptMessage,
   }));
-  if (config.resumeAction) {
-    if (promptMessage.trim()) {
-      const uuid = randomUUID();
-      const message = { role: "user" as const, content: promptMessage, timestamp: Date.now() };
-      agent.state.messages = [...agent.state.messages, message];
-      await appendAgentTranscriptEvent(projectRoot, sessionId, seq => ({
-        type: "message", version: 1, sessionId, requestId, uuid, parentUuid: null,
-        seq, role: "user", visibility: "model", timestamp: message.timestamp, piTurnIndex: 0, message,
+  let transcriptTerminal:"failed"|"committed"|undefined;
+  let auditWarning:AgentSessionResult["auditWarning"];
+  const persistFailure=async (message:string)=>{
+    if(transcriptTerminal)return;
+    await appendAgentTranscriptEvent(projectRoot,sessionId,seq=>({
+      type:"request_failed",version:1,sessionId,requestId,seq,timestamp:Date.now(),error:message,
+    }));
+    transcriptTerminal="failed";
+  };
+  let episodeHandle:HarnessEpisodeHandle;
+  try{
+    if (config.resumeAction) {
+      if (promptMessage.trim()) {
+        const uuid = randomUUID();
+        const message = { role: "user" as const, content: promptMessage, timestamp: Date.now() };
+        agent.state.messages = [...agent.state.messages, message];
+        await appendAgentTranscriptEvent(projectRoot, sessionId, seq => ({
+          type: "message", version: 1, sessionId, requestId, uuid, parentUuid: null,
+          seq, role: "user", visibility: "model", timestamp: message.timestamp, piTurnIndex: 0, message,
+        }));
+        parentUuid = uuid;
+      }
+      const [actionAssistant, actionResult] = resumedActionMessages(model, config.resumeAction);
+      const actionAssistantUuid = randomUUID();
+      const actionResultUuid = randomUUID();
+      agent.state.messages = [...agent.state.messages, actionAssistant, actionResult];
+      await appendAgentTranscriptEvent(projectRoot, sessionId, (seq) => ({
+        type: "message",
+        version: 1,
+        sessionId,
+        requestId,
+        uuid: actionAssistantUuid,
+        parentUuid,
+        seq,
+        role: "assistant",
+        ...(config.resumeAction?.replayOnly ? { visibility: "model" as const } : {}),
+        timestamp: actionAssistant.timestamp,
+        piTurnIndex: 0,
+        toolCallId: config.resumeAction!.toolCallId,
+        message: actionAssistant,
       }));
-      parentUuid = uuid;
+      await appendAgentTranscriptEvent(projectRoot, sessionId, (seq) => ({
+        type: "message",
+        version: 1,
+        sessionId,
+        requestId,
+        uuid: actionResultUuid,
+        parentUuid: actionAssistantUuid,
+        seq,
+        role: "toolResult",
+        ...(config.resumeAction?.replayOnly ? { visibility: "model" as const } : {}),
+        timestamp: actionResult.timestamp,
+        piTurnIndex: 0,
+        toolCallId: config.resumeAction!.toolCallId,
+        sourceToolAssistantUuid: actionAssistantUuid,
+        message: actionResult,
+      }));
+      historyWindow.recordExecutionMessage(actionAssistant);
+      historyWindow.recordExecutionMessage(actionResult);
+      parentUuid = actionResultUuid;
+      lastAssistantUuid = actionAssistantUuid;
     }
-    const [actionAssistant, actionResult] = resumedActionMessages(model, config.resumeAction);
-    const actionAssistantUuid = randomUUID();
-    const actionResultUuid = randomUUID();
-    agent.state.messages = [...agent.state.messages, actionAssistant, actionResult];
-    await appendAgentTranscriptEvent(projectRoot, sessionId, (seq) => ({
-      type: "message",
-      version: 1,
-      sessionId,
-      requestId,
-      uuid: actionAssistantUuid,
-      parentUuid,
-      seq,
-      role: "assistant",
-      ...(config.resumeAction?.replayOnly ? { visibility: "model" as const } : {}),
-      timestamp: actionAssistant.timestamp,
-      piTurnIndex: 0,
-      toolCallId: config.resumeAction!.toolCallId,
-      message: actionAssistant,
-    }));
-    await appendAgentTranscriptEvent(projectRoot, sessionId, (seq) => ({
-      type: "message",
-      version: 1,
-      sessionId,
-      requestId,
-      uuid: actionResultUuid,
-      parentUuid: actionAssistantUuid,
-      seq,
-      role: "toolResult",
-      ...(config.resumeAction?.replayOnly ? { visibility: "model" as const } : {}),
-      timestamp: actionResult.timestamp,
-      piTurnIndex: 0,
-      toolCallId: config.resumeAction!.toolCallId,
-      sourceToolAssistantUuid: actionAssistantUuid,
-      message: actionResult,
-    }));
-    historyWindow.recordExecutionMessage(actionAssistant);
-    historyWindow.recordExecutionMessage(actionResult);
-    parentUuid = actionResultUuid;
-    lastAssistantUuid = actionAssistantUuid;
+    cached.episodeStore.prepareWrites();
+    episodeHandle = await cached.harnessRuntime.startEpisodeAsync({
+      profileId: cached.profileId,
+      mode: executionMode,
+      work,
+      authorRequest: userMessage,
+      baselineWork: config.baselineWork,
+      episodeId: `episode-${requestId}`,
+    });
+  }catch(error){
+    await bestEffortTurnCleanup("Cannot persist startup failure",()=>persistFailure(error instanceof Error?error.message:String(error)));
+    await bestEffortTurnCleanup("Cannot evict interrupted Agent",()=>removeCachedAgentAsync(cacheKey));
+    throw error;
   }
-  cached.episodeStore.prepareWrites();
-  const episodeHandle = await cached.harnessRuntime.startEpisodeAsync({
-    profileId: cached.profileId,
-    mode: executionMode,
-    work,
-    authorRequest: userMessage,
-    baselineWork: config.baselineWork,
-    episodeId: `episode-${requestId}`,
-  });
   cached.currentEpisode = episodeHandle;
   cached.completedPlayScene = undefined;
   cached.turnCompletion = undefined;
@@ -242,18 +264,10 @@ export async function executeCachedAgentTurn(resolved:ResolvedAgentSession,cache
         ? "Agent ended without an explicit completion result." : undefined)
       ?? (!turnHasObservableOutcome(turnMessages) ? "Agent returned no text or tool result." : undefined);
     if (errorMessage) {
-      const failedError = errorMessage;
-      await appendAgentTranscriptEvent(projectRoot, sessionId, (seq) => ({
-        type: "request_failed",
-        version: 1,
-        sessionId,
-        requestId,
-        seq,
-        timestamp: Date.now(),
-        error: failedError,
-      }));
-      await finishEpisode(turnAborted ? "cancelled" : "failed");
-      await removeCachedAgentAsync(cacheKey);
+      const failedError=errorMessage;
+      await bestEffortTurnCleanup("Cannot persist turn failure",()=>persistFailure(failedError));
+      await bestEffortTurnCleanup("Cannot finalize failed episode",()=>finishEpisode(turnAborted?"cancelled":"failed"));
+      await bestEffortTurnCleanup("Cannot evict failed Agent",()=>removeCachedAgentAsync(cacheKey));
     } else {
       const committed = await appendAgentTranscriptEvent(projectRoot, sessionId, (seq) => ({
         type: "request_committed",
@@ -263,23 +277,29 @@ export async function executeCachedAgentTurn(resolved:ResolvedAgentSession,cache
         seq,
         timestamp: Date.now(),
       }));
+      // From here on the transcript owns the outcome. An unavailable audit
+      // finalizer or derived revision cannot manufacture a second terminal event.
+      transcriptTerminal="committed";
       cached.lastCommittedSeq = committed.seq;
-      committedRevision = await readTranscriptRevision(projectRoot, sessionId);
-      cached.transcriptFingerprint = committedRevision.fingerprint;
-      await finishEpisode(completion?.status === "blocked" ? "failed" : "completed");
+      try{
+        committedRevision = await readTranscriptRevision(projectRoot, sessionId);
+        cached.transcriptFingerprint = committedRevision.fingerprint;
+      }catch(error){
+        cached.recoveryIndex=undefined;
+        cached.recoveryIndexDisabled=true;
+        process.emitWarning("Cannot read committed transcript revision: "+String(error));
+      }
+      try{await finishEpisode(completion?.status==="blocked"?"failed":"completed");}
+      catch(error){
+        auditWarning={code:"EPISODE_FINALIZATION_UNCONFIRMED",episodeId:episodeHandle.episode.id};
+        process.emitWarning("Committed turn has unconfirmed audit finalization: "+String(error));
+      }
     }
   } catch (error) {
-    await appendAgentTranscriptEvent(projectRoot, sessionId, (seq) => ({
-      type: "request_failed",
-      version: 1,
-      sessionId,
-      requestId,
-      seq,
-      timestamp: Date.now(),
-      error: error instanceof Error ? error.message : String(error),
-    }));
-    await finishEpisode(isAbortLike(error) ? "cancelled" : "failed");
-    await removeCachedAgentAsync(cacheKey);
+    await bestEffortTurnCleanup("Cannot persist turn failure",()=>persistFailure(error instanceof Error?error.message:String(error)));
+    if(transcriptTerminal!=="committed")
+      await bestEffortTurnCleanup("Cannot finalize failed episode",()=>finishEpisode(isAbortLike(error)?"cancelled":"failed"));
+    await bestEffortTurnCleanup("Cannot evict failed Agent",()=>removeCachedAgentAsync(cacheKey));
     throw error;
   } finally {
     config.signal?.removeEventListener("abort", abortContainingWorkflow);
@@ -349,5 +369,6 @@ export async function executeCachedAgentTurn(resolved:ResolvedAgentSession,cache
     ...(completion ? { completion } : {}),
     ...(cached.pendingWorkTransition ? { workTransition: cached.pendingWorkTransition } : {}),
     ...(errorMessage ? { errorMessage } : {}),
+    ...(auditWarning ? { auditWarning } : {}),
   };
 }

@@ -9,17 +9,8 @@ export function transcriptIndexPath(root: string, sessionId: string, kind: "sequ
 
 export async function loadTranscriptIndex<T>(path: string, schema: z.ZodType<T>): Promise<T | undefined> {
   let file;
-  try { file = await open(path, "r"); }
-  catch (error) {
-    const code=(error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return undefined;
-    if (code === "EACCES" || code === "EPERM") {
-      process.emitWarning("Cannot read derived transcript index: "+String(error));
-      return undefined;
-    }
-    throw error;
-  }
   try {
+    file = await open(path, "r");
     const buffer = Buffer.alloc(4097);
     let offset = 0;
     while (offset < buffer.length) {
@@ -33,7 +24,19 @@ export async function loadTranscriptIndex<T>(path: string, schema: z.ZodType<T>)
     catch (error) { if (error instanceof SyntaxError) return undefined; throw error; }
     const result = schema.safeParse(raw);
     return result.success ? result.data : undefined;
-  } finally { await file.close(); }
+  } catch (error) {
+    const code=(error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return undefined;
+    // A missing or unreadable derived file must not take the JSONL log down.
+    if (typeof code === "string") {
+      process.emitWarning("Cannot read derived transcript index: "+String(error));
+      return undefined;
+    }
+    throw error;
+  } finally {
+    try { await file?.close(); }
+    catch (error) { process.emitWarning("Cannot close derived transcript index: "+String(error)); }
+  }
 }
 
 /** Derived index failure cannot undo an authoritative JSONL append. */
