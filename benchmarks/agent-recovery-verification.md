@@ -57,3 +57,15 @@ or unparseable record.
 - Run `pnpm build`, `pnpm typecheck`, `pnpm test`, and
   `npm run verify:consumer` from the workspace root. The packaged
   smoke includes a local-model Studio reply-loss/recreation check.
+
+## Streaming clients are not durable storage
+
+Studio fan-out serializes each event once. It delivers in order with one
+write in flight per connection and an application queue bounded by both
+128 events and 512 KiB of encoded data (excluding lower-level transport
+buffers). A stalled connection is closed instead of retaining an
+unbounded write queue. Healthy subscribers continue; the Agent request
+continues; the browser reconnects and its existing snapshot mechanism can
+recover durable state. No promise is made to replay every live token.
+The tests separately hit the item and byte limits and verify healthy
+delivery and malformed-event isolation.
