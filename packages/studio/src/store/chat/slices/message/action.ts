@@ -781,6 +781,13 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
       const payload = (error as { payload?: AgentResponse })?.payload;
       // Explicit stop or a newer request already owns this session's UI.
       if (get().sessions[sessionId]?.stream !== streamEs) return;
+      if (typeof payload?.error==="object" && payload.error?.code==="CHAT_REQUEST_REPLAYED") {
+        // The server already accepted this ID. Recover the saved session,
+        // never create a new submission just to replace an HTTP reply.
+        if (!await get().loadSessionDetail(sessionId,true) && get().sessions[sessionId]?.stream===streamEs)
+          get().addErrorMessage(sessionId,tr("请求已经受理，请重新打开会话查看保存的结果。","This request was already accepted. Reopen the session to see the saved result."));
+        return;
+      }
       if ((error instanceof TypeError || error instanceof SyntaxError
         || (error instanceof Error && error.name === "AbortError"))
         && get().sessions[sessionId]?.isChatStreaming) {

@@ -202,7 +202,7 @@ export async function executeStudioChatRequest(c:Context,input:ChatStudioExecuti
           completionStatus: result.completion.status,
           response: result.completion.message,
           session: workSessionResponseMetadata(session.current),
-          details: { toolExecutions: collectedToolExecs },
+          details: {toolExecutions:collectedToolExecs,...(result.auditWarning?{auditWarning:result.auditWarning}:{})},
         }, 422);
       }
 
@@ -284,7 +284,7 @@ export async function executeStudioChatRequest(c:Context,input:ChatStudioExecuti
       return c.json({
         response: hasSuccessfulToolOwnedResponse(collectedToolExecs) ? "" : result.responseText,
         completionStatus: result.completion?.status,
-        details: { toolExecutions: collectedToolExecs },
+        details: {toolExecutions:collectedToolExecs,...(result.auditWarning?{auditWarning:result.auditWarning}:{})},
         session: {
           ...workSessionResponseMetadata(session.current),
           ...(session.current.bookId ? { activeBookId: session.current.bookId } : {}),

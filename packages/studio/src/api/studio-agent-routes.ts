@@ -38,20 +38,34 @@ export function registerAgentRoutes(app:Hono,root:string,state:StateManager,pipe
       error: { code: "CHAT_REQUEST_ALREADY_RUNNING", message: "当前会话仍在运行，请等待完成或先停止。" },
       chatRequest: previous.snapshot,
     }, 409);
+    const clientRequestId=typeof body.clientRequestId==="string"?body.clientRequestId.trim().slice(0,128):"";
     const request: NonNullable<ReturnType<typeof chatRequests.get>> = {
       snapshot: {
         sessionId,
-        requestId: typeof body.clientRequestId === "string" && body.clientRequestId.trim()
-          ? body.clientRequestId.trim().slice(0, 128) : randomUUID(),
+        requestId: clientRequestId || randomUUID(),
         startedAt: Date.now(),
         status: "running" as "running" | "completed" | "failed" | "cancelled",
       },
       controller: new AbortController(),
     };
+    // Reserve synchronously before loading the durable replay window.
     chatRequests.set(sessionId, request);
-    if (body.retryOfRequestId !== undefined) {
-      try {
-        const saved = previous?.snapshot ?? await chatRequestStore.load(sessionId);
+    const restorePrevious=()=>{
+      if(chatRequests.get(sessionId)!==request)return;
+      if(previous)chatRequests.set(sessionId,previous);else chatRequests.delete(sessionId);
+    };
+    try {
+      const saved=previous?.snapshot??await chatRequestStore.load(sessionId);
+      const recent=Array.isArray(saved?.recentRequestIds)?saved.recentRequestIds.filter((id):id is string=>
+        typeof id==="string" && id.length>0 && id.length<=128):[];
+      if(clientRequestId && (saved?.requestId===clientRequestId || recent.includes(clientRequestId))){
+        restorePrevious();
+        return c.json({
+          error:{code:"CHAT_REQUEST_REPLAYED",message:"This request was already accepted. Reload the session instead of sending it again."},
+          ...(saved?.requestId===clientRequestId?{chatRequest:saved}:{}),
+        },409);
+      }
+      if (body.retryOfRequestId !== undefined) {
         const interrupted = !previous && saved?.status === 'running';
         if (!saved || typeof body.retryOfRequestId !== 'string' || saved.requestId !== body.retryOfRequestId
           || (saved.status !== 'failed' && !interrupted) || saved.retry?.text !== body.instruction
@@ -60,13 +74,15 @@ export function registerAgentRoutes(app:Hono,root:string,state:StateManager,pipe
         }
         if (saved.baselineWork === undefined) throw new ApiError(409, 'CHAT_RETRY_BASELINE_UNAVAILABLE', 'The original revision inventory is unavailable for this older request. Send a new instruction against the current version.');
         request.snapshot = { ...request.snapshot, baselineWork: saved.baselineWork };
-      } catch (error) {
-        if (previous) chatRequests.set(sessionId, previous); else chatRequests.delete(sessionId);
-        throw error;
       }
+      if(saved)request.snapshot={...request.snapshot,recentRequestIds:[...new Set([...recent,saved.requestId])].slice(-32)};
+      if(deletedSessionIds.has(sessionId))throw new ApiError(404,"SESSION_NOT_FOUND","This session is no longer available.");
+      await chatRequestStore.save(request.snapshot);
+    }catch(error){
+      restorePrevious();
+      throw error;
     }
     try {
-      await chatRequestStore.save(request.snapshot);
       await next();
     } finally {
       const response = await c.res.clone().json().catch(() => null) as { error?: string | { code?: string; message?: string }; completionStatus?: StudioCompletionStatus } | null;
@@ -83,8 +99,14 @@ export function registerAgentRoutes(app:Hono,root:string,state:StateManager,pipe
         completionStatus: response?.completionStatus,
       };
       if (request.snapshot.status !== "failed") request.snapshot = { ...request.snapshot, retry: undefined };
-      if (!deletedSessionIds.has(sessionId)) await chatRequestStore.save(request.snapshot);
-      broadcast("request:snapshot", request.snapshot);
+      if (!deletedSessionIds.has(sessionId)) {
+        try{await chatRequestStore.save(request.snapshot);}
+        catch(error){
+          // A secondary snapshot write must not change the handler's outcome.
+          process.emitWarning("Cannot save terminal Studio request snapshot: "+String(error));
+        }
+        broadcast("request:snapshot", request.snapshot);
+      }
     }
   });
 

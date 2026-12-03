@@ -92,14 +92,27 @@ describe('agent-completion.flow', () => {
       const post = (body: unknown) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const { session } = await (await app.request("/api/v1/sessions", post({ sessionKind: "chat" }))).json();
       sessionId = session.sessionId;
-      const first = await app.request("/api/v1/agent", post({ sessionId: session.sessionId, instruction: "Explain a scene.", model: "fixture-model", service: "custom:fixture" }));
-      expect(first.status).toBe(200);
+      const firstRequest={sessionId:session.sessionId,instruction:"Explain a scene.",clientRequestId:"lost-http-reply",
+        model:"fixture-model",service:"custom:fixture"};
+      const first = await app.request("/api/v1/agent", post(firstRequest));
+      expect(first.status,await first.clone().text()).toBe(200);
       expect(await first.json()).toMatchObject({ completionStatus: "answered", response: outcomes[0].message });
-      const second = await app.request("/api/v1/agent", post({ sessionId: session.sessionId, instruction: "Use the missing source.", model: "fixture-model", service: "custom:fixture" }));
+      // Simulate a client that did not receive this response, even across a server restart.
+      const recreated=createStudioServer({} as never,root);
+      const duplicate=await recreated.request("/api/v1/agent",post(firstRequest));
+      expect(duplicate.status).toBe(409);
+      expect(await duplicate.json()).toMatchObject({error:{code:"CHAT_REQUEST_REPLAYED"},chatRequest:{requestId:"lost-http-reply",status:"completed"}});
+      expect(calls).toBe(1);
+      expect((await readTranscriptEvents(root,session.sessionId)).filter(e=>e.type==="request_started")).toHaveLength(1);
+      const second = await recreated.request("/api/v1/agent", post({ sessionId: session.sessionId, instruction: "Use the missing source.", clientRequestId:"second", model: "fixture-model", service: "custom:fixture" }));
       expect(second.status).toBe(422);
       expect(await second.json()).toMatchObject({ completionStatus: "blocked", error: { code: "AGENT_TASK_INCOMPLETE" } });
-      const detail = await (await app.request(`/api/v1/sessions/${session.sessionId}`)).json();
-      expect(detail.chatRequest).toMatchObject({ status: "failed", completionStatus: "blocked", error: { code: "AGENT_TASK_INCOMPLETE" }, retry: { text: "Use the missing source." } });
+      const again=createStudioServer({} as never,root);
+      const olderReplay=await again.request("/api/v1/agent",post(firstRequest));
+      expect(olderReplay.status).toBe(409);
+      expect(await olderReplay.json()).toMatchObject({error:{code:"CHAT_REQUEST_REPLAYED"}});
+      const detail = await (await recreated.request(`/api/v1/sessions/${session.sessionId}`)).json();
+      expect(detail.chatRequest).toMatchObject({ requestId:"second",status: "failed", completionStatus: "blocked", error: { code: "AGENT_TASK_INCOMPLETE" }, retry: { text: "Use the missing source." } });
       expect(detail.session.messages.filter((m: { role: string }) => m.role === "assistant").map((m: { content: string }) => m.content)).toEqual(outcomes.map(x => x.message));
       expect(calls).toBe(2);
     } finally {

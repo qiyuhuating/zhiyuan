@@ -66,6 +66,8 @@ export interface StudioChatRequestSnapshot {
   readonly baselineWork?: WorkManifest | null;
   readonly sessionId: string;
   readonly requestId: string;
+  /** Bounded replay protection for accepted requests preceding this snapshot. */
+  readonly recentRequestIds?: ReadonlyArray<string>;
   readonly startedAt: number;
   readonly status: "running" | "completed" | "failed" | "cancelled";
   readonly completedAt?: number;
