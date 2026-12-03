@@ -51,6 +51,48 @@ function finishResponse(status: 'answered' | 'delivered' | 'needs_input' | 'bloc
   }]}}]}));
 }
 
+describe("chat request and episode failure boundaries",()=>{
+  it("closes the transcript request when the episode cannot start",async()=>{
+    const root=await mkdtemp(join(tmpdir(),"inkos-request-start-fault-"));
+    const sessionId="start-fault";
+    const {CreativeEpisodeStore}=await import("../harness/episode-store.js");
+    const fault=new Error("fixture episode startup failure");
+    const start=vi.spyOn(CreativeEpisodeStore.prototype,"startAsync").mockRejectedValueOnce(fault);
+    const config={projectRoot:root,sessionId,bookId:null,workId:null,profileId:"workspace-default",
+      sessionKind:"chat" as const,language:"en",model,apiKey:"fixture",stream:false,pipeline:{} as never};
+    fetchWithProxyMock.mockImplementation(async()=>finishResponse("answered","Recovered."));
+    try{
+      await expect(runAgentSession(config,"Do not lose this error.")).rejects.toBe(fault);
+      const events=await readTranscriptEvents(root,sessionId);
+      const started=events.find(e=>e.type==="request_started")!;
+      expect(events.filter(e=>e.type==="request_failed")).toMatchObject([{requestId:started.requestId,error:fault.message}]);
+      expect(events.some(e=>e.type==="request_committed")).toBe(false);
+      expect((await runAgentSession(config,"Start another request.")).responseText).toBe("Recovered.");
+    }finally{start.mockRestore();evictAgentCache(sessionId);await rm(root,{recursive:true,force:true});}
+  });
+
+  it("does not turn a committed response into a failure if audit finalization fails",async()=>{
+    const root=await mkdtemp(join(tmpdir(),"inkos-request-finish-fault-"));
+    const sessionId="finish-fault";
+    const {CreativeEpisodeStore}=await import("../harness/episode-store.js");
+    const finish=vi.spyOn(CreativeEpisodeStore.prototype,"finishWithEventAsync").mockRejectedValueOnce(new Error("fixture audit finish failure"));
+    const warning=vi.spyOn(process,"emitWarning").mockImplementation(()=>{});
+    fetchWithProxyMock.mockImplementation(async()=>finishResponse("answered","Durable answer."));
+    try{
+      const result=await runAgentSession({projectRoot:root,sessionId,bookId:null,workId:null,profileId:"workspace-default",
+        sessionKind:"chat",language:"en",model,apiKey:"fixture",stream:false,pipeline:{} as never},"Return a durable answer.");
+      expect(result.responseText).toBe("Durable answer.");
+      const events=await readTranscriptEvents(root,sessionId);
+      const committed=events.filter(e=>e.type==="request_committed");
+      expect(committed).toHaveLength(1);
+      expect(events.filter(e=>e.type==="request_failed")).toEqual([]);
+      expect(result.auditWarning).toEqual({code:"EPISODE_FINALIZATION_UNCONFIRMED",episodeId:"episode-"+committed[0]!.requestId});
+      expect(finish).toHaveBeenCalledTimes(1);
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining("fixture audit finish failure"));
+    }finally{warning.mockRestore();finish.mockRestore();evictAgentCache(sessionId);await rm(root,{recursive:true,force:true});}
+  });
+});
+
 describe("guardedPiNonStreaming", () => {
   it("stores large successful read results outside the active Agent transcript and pages exact archived bytes", async () => {
     const root=await mkdtemp(join(tmpdir(),"inkos-agent-archived-read-"));

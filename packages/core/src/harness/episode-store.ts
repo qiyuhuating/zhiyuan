@@ -2,7 +2,7 @@ import {channel} from "node:diagnostics_channel";
 import {performance} from "node:perf_hooks";
 import { resolve } from "node:path";
 import { EPISODE_INSERT_SQL, openEpisodeDatabase, ensureEpisodeSchema, recoverEpisodeOwners } from "./episode-schema.js";
-import { acquireEpisodeWriter, type EpisodeWriterLease, type EpisodeWriteRow } from "./episode-writer.js";
+import { acquireEpisodeWriter, type EpisodeLifecycle, type EpisodeRecord, type EpisodeWriterLease, type EpisodeWriteRow } from "./episode-writer.js";
 import { decodeAudit, verifyAuditFragment } from "./audit-fragments.js";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import {
@@ -55,6 +55,30 @@ export class CreativeEpisodeStore {
   private async persist<T>(pending:Promise<T>):Promise<T>{
     try{return await pending;}catch(error){throw new EpisodePersistenceError(error);}
   }
+  private async persistLifecycle(event:CreativeEpisodeEvent,lifecycle:EpisodeLifecycle):Promise<EpisodeRecord|undefined>{
+    const writer=this.writer!;
+    try{return await writer.lifecycle(event,lifecycle);}
+    catch(cause){
+      const error=new EpisodePersistenceError(cause);
+      if(error.code!=="EPISODE_WRITE_OUTCOME_UNKNOWN" || "bind" in lifecycle)throw error;
+      // Only these receipts have stable causal identity. Do not replay any
+      // action, and keep the original unknown outcome if proof is absent.
+      if("actionReceipt" in lifecycle && (!["action-started","action-completed","action-output-retained"].includes(event.type)
+          || typeof event.payload.actionExecutionId!=="string" || !event.payload.actionExecutionId))throw error;
+      try{
+        const receipt=await writer.readEpisode(event.episodeId,{
+          row:this.eventRow(event),
+          useEpisodeWorkId:"finish" in lifecycle||("actionReceipt" in lifecycle&&!lifecycle.preserveEventWorkId),
+        });
+        if(receipt && ("finish" in lifecycle
+          ? receipt.status===lifecycle.finish && receipt.completedAt===event.timestamp
+          : receipt.status==="running"))return receipt;
+      }catch{
+        // Reading the ledger is advisory; it cannot replace the original ambiguity.
+      }
+      throw error;
+    }
+  }
   constructor(private readonly path:string,deferReader=false){
     if(!deferReader||path===":memory:")void this.db;
     if(path!==":memory:")this.writer=acquireEpisodeWriter(resolve(path),EPISODE_INSERT_SQL);
@@ -98,7 +122,7 @@ export class CreativeEpisodeStore {
     if(!this.writer){if(recover)this.recoverInterruptedEpisodes();return this.start(input,payload);}
     const episode=CreativeEpisodeSchema.parse(input);
     const event=CreativeEpisodeEventSchema.parse({version:HARNESS_VERSION,episodeId:episode.id,workId:episode.workId,type:"episode-started",payload,seq:0,timestamp:episode.startedAt});
-    await this.persist(this.writer.lifecycle(event,{create:episode,...(recover?{recover:true}:{})}));
+    await this.persistLifecycle(event,{create:episode,...(recover?{recover:true}:{})});
     this.schemaReady=true;
     return episode;
   }
@@ -150,7 +174,7 @@ export class CreativeEpisodeStore {
       const event=CreativeEpisodeEventSchema.parse({version:HARNESS_VERSION,...input,seq:0,timestamp:new Date().toISOString()});
       const binding=bindIfUnbound===undefined?undefined:WorkResourceIdSchema.parse(bindIfUnbound);
       if(this.writer){
-        const receipt=await this.persist(this.writer.lifecycle(event,{actionReceipt:true,bindIfUnbound:binding,preserveEventWorkId}));
+        const receipt=await this.persistLifecycle(event,{actionReceipt:true,bindIfUnbound:binding,preserveEventWorkId});
         this.schemaReady=true;
         return CreativeEpisodeSchema.parse({version:HARNESS_VERSION,...receipt});
       }
@@ -218,7 +242,7 @@ export class CreativeEpisodeStore {
     const id=HarnessIdSchema.parse(episodeId);
     const terminal=EpisodeStatusSchema.exclude(["running"]).parse(status);
     const event=CreativeEpisodeEventSchema.parse({version:HARNESS_VERSION,episodeId:id,workId:null,type:"episode-"+terminal,payload:{},seq:0,timestamp:completedAt});
-    const receipt=await this.persist(this.writer.lifecycle(event,{finish:terminal}));
+    const receipt=await this.persistLifecycle(event,{finish:terminal});
     this.schemaReady=true;
     return CreativeEpisodeSchema.parse({version:HARNESS_VERSION,...receipt});
   }

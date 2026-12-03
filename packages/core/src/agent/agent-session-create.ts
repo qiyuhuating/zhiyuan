@@ -165,8 +165,14 @@ export async function createCachedAgent(resolved:ResolvedAgentSession):Promise<C
         return result;
       } catch (error) {
         cached.deliveryFailed = true;
-        if (error instanceof EpisodePersistenceError) cached.agent.abort();
-        if (ephemeral) await cached.harnessRuntime.finishEpisodeAsync(handle, isAbortLike(error) ? "cancelled" : "failed");
+        if (error instanceof EpisodePersistenceError) {
+          cached.actionPersistenceError??=error;
+          cached.agent.abort();
+        }
+        if (ephemeral) {
+          try{await cached.harnessRuntime.finishEpisodeAsync(handle,isAbortLike(error)?"cancelled":"failed");}
+          catch(cleanup){process.emitWarning("Cannot finalize interrupted action episode: "+String(cleanup));}
+        }
         throw error;
       } finally {
         cached.activeActions--;

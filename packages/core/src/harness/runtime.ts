@@ -48,6 +48,10 @@ export class ActionConfirmationRequiredError extends Error {
   }
 }
 
+class ActionEffectUnconfirmedError extends EpisodePersistenceError {
+  override readonly code="ACTION_EFFECT_UNCONFIRMED";
+}
+
 export class CreativeHarnessRuntime {
   constructor(
     readonly projectRoot: string,
@@ -132,6 +136,7 @@ export class CreativeHarnessRuntime {
     }
     const actionExecutionId = `action-${randomUUID()}`;
     let actionWorkId = input.handle.episode.workId;
+    let invoked=false;
     try {
       const invoke = async () => {
         if (input.signal?.aborted) throw input.signal.reason;
@@ -183,12 +188,10 @@ export class CreativeHarnessRuntime {
           if(entries.some(([type])=>type==="work-artifacts-synced")){
             for(const [type,payload] of entries)await writeAsync(type,payload);
           }else await this.episodes.appendBatchAsync(entries.map(([type,payload])=>appendEvidence(type,payload)));
-        }}), () => this.capabilities.invoke(
-          capability.id,
-          action.id,
-          context,
-          input.parameters,
-        ), input.handle.profile, input.handle.work, input.handle.authorRequest, input.handle.baselineWork);
+        }}), () => {
+          invoked=true;
+          return this.capabilities.invoke(capability.id,action.id,context,input.parameters);
+        }, input.handle.profile, input.handle.work, input.handle.authorRequest, input.handle.baselineWork);
       };
       const execute = () => action.risk === "read" || !input.handle.work || action.managesWorkLock
         ? invoke()
@@ -234,7 +237,12 @@ export class CreativeHarnessRuntime {
     } catch (error) {
       // A missing/ambiguous durable receipt is not an ordinary action failure.
       // Never manufacture a second terminal receipt for that execution.
-      if (error instanceof EpisodePersistenceError) throw error;
+      if (error instanceof EpisodePersistenceError) {
+        // Losing the audit acknowledgement does not undo an already invoked
+        // write action, even if the audit write itself never reached SQLite.
+        if(invoked&&action.risk!=="read")throw new ActionEffectUnconfirmedError(error);
+        throw error;
+      }
       const { message, ...failure } = actionFailureFacts(error);
       await this.episodes.appendAsync({
         episodeId: input.handle.episode.id,

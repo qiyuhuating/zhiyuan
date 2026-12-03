@@ -1,3 +1,4 @@
+import { isUnconfirmedActionFailure } from "../shared/session-request.js";
 import { summarizeToolResult } from "../shared/tool-result.js";
 import { confirmedCapabilityBinding, type RequestedIntent, type SessionKind } from "@actalk/inkos-core";
 import { ApiError } from "./errors.js";
@@ -47,6 +48,18 @@ export function validateAgentActionExecution(args: {
   return undefined;
 }
 
+function unconfirmedCause(error:unknown):"ACTION_EFFECT_UNCONFIRMED"|"EPISODE_WRITE_OUTCOME_UNKNOWN"|undefined{
+  // A confirmed production action wraps its error with the task card.
+  // Preserve the host's uncertainty without trusting arbitrary cause chains.
+  for(let depth=0;depth<5;depth++){
+    if(!error||typeof error!=="object")return undefined;
+    const code=(error as {code?:unknown}).code;
+    if(isUnconfirmedActionFailure(code))return code;
+    if(!(error instanceof Error))return undefined;
+    error=error.cause;
+  }
+}
+
 export function formatAgentFailure(
   error: unknown,
   lang: StudioLanguage = "zh",
@@ -55,6 +68,12 @@ export function formatAgentFailure(
   const message = error instanceof Error ? error.message : String(error);
   if (error instanceof Error && error.name === "BookWriteLockError") {
     return { code: "BOOK_BUSY", message, status: 409 };
+  }
+  const code=unconfirmedCause(error);
+  if(code){
+    return {code,status:409,message:pick(lang,
+      "无法确认这次操作的回执。请先刷新会话并核对已保存的作品，避免重复执行。",
+      "The operation could not be confirmed. Reload this session and check the saved Work before trying again.")};
   }
   if (origin === "model") {
     return { code: "AGENT_LLM_ERROR", message, status: 502 };
@@ -71,7 +90,7 @@ export function formatAgentActionFailure(
   lang: StudioLanguage,
 ): { readonly code: string; readonly message: string; readonly status: 409 | 500 } {
   const failure = formatAgentFailure(error, lang, "host");
-  return failure.code === "BOOK_BUSY"
+  return failure.status===409
     ? { code: failure.code, message: failure.message, status: 409 }
     : { code: failure.code, message: failure.message, status: 500 };
 }

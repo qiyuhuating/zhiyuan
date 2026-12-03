@@ -1,4 +1,4 @@
-import { Worker } from "node:worker_threads";
+import { Worker, type WorkerOptions } from "node:worker_threads";
 import { serialize } from "node:v8";
 import { types } from "node:util";
 import { AuditWireEncoder, type AuditWireSnapshot } from "./audit-wire.js";
@@ -10,7 +10,8 @@ type PendingRow=readonly [string,string,string|null,string|null,string|null,stri
 type WriteRow={row:PendingRow;lifecycle?:EpisodeLifecycle;wire?:true};
 export type EpisodeRecord=Omit<CreativeEpisode,"version">;
 type RecoveryRequest={recover:{completedAt:string;reason:string}};
-type ControlRequest={readEpisode:string}|RecoveryRequest;
+export type EpisodeReceiptProof={row:EpisodeWriteRow;useEpisodeWorkId:boolean};
+type ControlRequest={readEpisode:string;proof?:EpisodeReceiptProof}|RecoveryRequest;
 type WriteResult=EpisodeRecord|number|undefined;
 type WireCandidates=AuditWireSnapshot["candidates"];
 type WriteJob={rows:WriteRow[];rowCount:number;terminal:boolean;control?:ControlRequest;candidates:WireCandidates;bytes:number;resolve:(result:WriteResult)=>void;reject:(error:Error)=>void};
@@ -21,6 +22,7 @@ const MAX_BYTES=64*1024*1024;
 const MAX_GROUPS=256;
 const BATCH_BYTES=4*1024*1024;
 const MAX_SNAPSHOT_UNITS=8*1024*1024;
+const REPLY_DEADLINE_MS=30_000;
 // Only ordinary data can cross the structured-clone boundary. Custom JSON
 // hooks, proxies, accessor properties, and unusual shapes retain the
 // synchronous store's original serialization behavior. Bound the traversal.
@@ -78,21 +80,27 @@ export class EpisodeWriter {
   private resetAuditWhenIdle=false;
   private scheduled=false;
   private closed=false;
-  private failure?:Error;
+  private workerError?:Error;
+  private activePosted=false;
+  private replyDeadline?:ReturnType<typeof setTimeout>;
   private readonly wire=new AuditWireEncoder();
 
-  constructor(private readonly path:string,private readonly sql:string){}
+  constructor(
+    private readonly path:string,
+    private readonly sql:string,
+    private readonly createWorker:(url:URL,options:WorkerOptions)=>Worker=(url,options)=>new Worker(url,options),
+    private readonly replyDeadlineMs=REPLY_DEADLINE_MS,
+  ){}
 
   prepare():void{
-    if(this.closed||this.failure||this.worker)return;
+    if(this.closed||this.worker)return;
     try{
       this.worker=this.startWorker();
       this.worker.unref();
-    }catch(error){this.fail(error instanceof Error?error:new Error(String(error)));}
+    }catch(error){this.stopWorker(error);}
   }
 
   append(events:CreativeEpisodeEvent[]):Promise<void>{
-    if(this.failure)return Promise.reject(this.failure);
     if(this.closed)return Promise.reject(new Error("Episode writer is closed."));
     if(this.queued.length+this.active.length>=MAX_GROUPS)
       return Promise.reject(Object.assign(new Error("Episode persistence queue is full."),{code:"EPISODE_WRITE_BACKPRESSURE"}));
@@ -113,12 +121,13 @@ export class EpisodeWriter {
     return this.enqueue([{row,lifecycle}]).then(value=>value as EpisodeRecord|undefined);
   }
 
-  readEpisode(id:string):Promise<EpisodeRecord|undefined>{return this.enqueue([],{readEpisode:id}).then(value=>value as EpisodeRecord|undefined);}
+  readEpisode(id:string,proof?:EpisodeReceiptProof):Promise<EpisodeRecord|undefined>{
+    return this.enqueue([],{readEpisode:id,proof}).then(value=>value as EpisodeRecord|undefined);
+  }
   recover(completedAt:string,reason:string):Promise<number>{return this.enqueue([],{recover:{completedAt,reason}}).then(value=>value as number);}
 
   private enqueue(rows:WriteRow[],control?:ControlRequest,candidates:WireCandidates=[]):Promise<WriteResult>{
     const reject=(error:Error)=>{this.wire.settle(candidates,false);return Promise.reject(error);};
-    if(this.failure)return reject(this.failure);
     if(this.closed)return reject(new Error("Episode writer is closed."));
     if(!rows.length&&!control)return Promise.resolve(undefined);
     const bytes=rows.reduce((total,{row})=>total+
@@ -139,13 +148,13 @@ export class EpisodeWriter {
   }
 
   private startWorker():Worker{
-    const worker=new Worker(new URL(import.meta.url.endsWith(".ts")?"./episode-writer-worker.ts":"./episode-writer-worker.js",import.meta.url),{
+    const worker=this.createWorker(new URL(import.meta.url.endsWith(".ts")?"./episode-writer-worker.ts":"./episode-writer-worker.js",import.meta.url),{
       workerData:{path:this.path,sql:this.sql,shutdown:this.shutdown.buffer},
     });
     worker.on("message",(response:EpisodeWriteResponse)=>{
       if(this.worker!==worker)return;
       const completed=this.active;
-      this.active=[];
+      this.active=[];this.activePosted=false;
       // COMMIT is largely a fixed durability cost. Neither a slow fsync nor
       // contention acquiring BEGIN is evidence that a larger batch is expensive.
       const timing=response.timing;
@@ -178,19 +187,22 @@ export class EpisodeWriter {
           this.resetAuditWhenIdle=false;
           this.wire.clear();
           try{worker.postMessage({resetAudit:true} satisfies EpisodeWriteRequest);}
-          catch(error){this.fail(error instanceof Error?error:new Error(String(error)));}
+          catch(error){this.stopWorker(error);}
         }
         worker.unref();
       }
     });
-    const fail=(error:Error)=>{if(this.worker===worker)this.fail(error);};
-    worker.on("error",fail);
-    worker.on("exit",code=>fail(new Error("Episode persistence worker exited: "+code)));
+    // An error is followed by exit. Do not spawn a replacement until
+    // the old isolate has released its SQLite connection.
+    worker.on("error",error=>{if(this.worker===worker)this.workerError??=error;});
+    worker.on("exit",code=>{
+      if(this.worker===worker)this.resetEpoch(this.workerError??new Error("Episode persistence worker exited: "+code));
+    });
     return worker;
   }
 
   private pump():void{
-    if(this.closed||this.failure||this.active.length||!this.queued.length)return;
+    if(this.closed||this.workerError||this.active.length||!this.queued.length)return;
     let count=0,bytes=0,jobs=0;
     for(const job of this.queued){
       if(job.control){if(!jobs)jobs=1;break;}
@@ -213,31 +225,67 @@ export class EpisodeWriter {
             transfer.push(payload.buffer);
         }
       }
+      // From this boundary onward, never infer rollback from a lost reply.
+      this.activePosted=true;
       worker.postMessage(request, transfer);
+      // Reuse one unreferenced timer during a write burst. When it fires
+      // after an idle period there is no in-flight operation to interrupt.
+      this.replyDeadline??=setTimeout(()=>{
+        this.replyDeadline=undefined;
+        if(this.worker===worker&&this.activePosted&&!this.workerError)this.stopWorker(
+          new Error("Episode persistence Worker did not acknowledge the batch within "+this.replyDeadlineMs+" ms."),
+        );
+      },this.replyDeadlineMs).unref();
+      this.replyDeadline.refresh();
       // The worker now owns the payload; retain only receipt metadata and
       // uncommitted dictionary candidates on the main thread.
       for(const job of this.active)job.rows=[];
-    }catch(error){this.fail(error instanceof Error?error:new Error(String(error)));}
+    }catch(error){this.stopWorker(error);}
   }
 
-  private fail(error:Error):void{
-    this.failure=error;
-    for(const job of [...this.active,...this.queued]){this.wire.settle(job.candidates,false);job.reject(error);}
-    this.active=[];this.queued=[];this.bytes=0;this.wire.clear();
-    const worker=this.worker;this.worker=undefined;
-    if(worker)void worker.terminate();
+  private clearReplyDeadline():void{
+    if(this.replyDeadline)clearTimeout(this.replyDeadline);
+    this.replyDeadline=undefined;
+  }
+
+  private stopWorker(cause:unknown):void{
+    this.clearReplyDeadline();
+    const error=cause instanceof Error?cause:new Error(String(cause));
+    const worker=this.worker;
+    if(!worker){this.resetEpoch(error);return;}
+    this.workerError??=error;
+    void worker.terminate();
+  }
+
+  private resetEpoch(cause:Error):void{
+    this.clearReplyDeadline();
+    const notDispatched=Object.assign(new Error("Episode write was not dispatched.",{cause}),
+      {code:"EPISODE_WRITE_NOT_DISPATCHED"});
+    const unknown=Object.assign(new Error("Episode write was not acknowledged; inspect the ledger before retrying.",{cause}),
+      {code:"EPISODE_WRITE_OUTCOME_UNKNOWN"});
+    const readInterrupted=Object.assign(new Error("Episode read was interrupted.",{cause}),
+      {code:"EPISODE_READ_INTERRUPTED"});
+    const isRead=(job:WriteJob)=>job.control&&"readEpisode" in job.control;
+    for(const job of this.active)job.reject(isRead(job)?readInterrupted:this.activePosted?unknown:notDispatched);
+    // Queued snapshots may refer to old Worker-local string IDs. They were
+    // not submitted, but cannot be sent unchanged into the replacement.
+    for(const job of this.queued)job.reject(isRead(job)?readInterrupted:notDispatched);
+    this.worker=undefined;this.workerError=undefined;
+    this.active=[];this.queued=[];this.activePosted=false;this.bytes=0;
+    this.window=8;this.commitMs=0;this.resetAuditWhenIdle=false;this.wire.clear();
   }
 
   private takeWorkerForClose():Worker|undefined{
     if(this.active.length||this.queued.length)throw new Error("Await episode persistence before closing the store.");
     this.closed=true;
+    this.clearReplyDeadline();
     const worker=this.worker;this.worker=undefined;
     return worker;
   }
 
   close():void{
     const worker=this.takeWorkerForClose();
-    if(!worker)return;
+    if(!worker||worker.threadId===-1)return;
     worker.postMessage({close:true});
     // The synchronous legacy disposal boundary must release SQLite handles on Windows.
     const result=Atomics.wait(this.shutdown,0,0,5000);
@@ -249,7 +297,7 @@ export class EpisodeWriter {
 
   async closeAsync():Promise<void>{
     const worker=this.takeWorkerForClose();
-    if(!worker)return;
+    if(!worker||worker.threadId===-1)return;
     worker.ref();
     await new Promise<void>((resolve,reject)=>{
       worker.once("exit",code=>{
@@ -265,7 +313,7 @@ export interface EpisodeWriterLease {
   prepare():void;
   append(events:CreativeEpisodeEvent[]):Promise<void>;
   lifecycle(event:CreativeEpisodeEvent,lifecycle:EpisodeLifecycle):Promise<EpisodeRecord|undefined>;
-  readEpisode(id:string):Promise<EpisodeRecord|undefined>;
+  readEpisode(id:string,proof?:EpisodeReceiptProof):Promise<EpisodeRecord|undefined>;
   recover(completedAt:string,reason:string):Promise<number>;
   close():void;
   closeAsync(beforeClose?:()=>void):Promise<void>;
@@ -300,10 +348,10 @@ export function acquireEpisodeWriter(path:string,sql:string):EpisodeWriterLease{
       pending++;
       try{return await shared.writer.lifecycle(event,lifecycle);}finally{pending--;}
     },
-    async readEpisode(id){
+    async readEpisode(id,proof){
       if(closed)throw new Error("Episode writer lease is closed.");
       pending++;
-      try{return await shared.writer.readEpisode(id);}finally{pending--;}
+      try{return await shared.writer.readEpisode(id,proof);}finally{pending--;}
     },
     async recover(completedAt,reason){
       if(closed)throw new Error("Episode writer lease is closed.");

@@ -16,7 +16,7 @@ export async function executeStudioChatRequest(c:Context,input:ChatStudioExecuti
   const {root,state,instruction,agentBookId,streamSessionId,sessionKind,model,agentApiKey,pipelineClient,pipeline,surfaceLanguage,actionPayload,requestedSkills,disabledSkills,playMode,session,sessionRuntime,chatRequest,profileId,workId,actionSource,requestedIntent,executionMode,attachments,collectedToolExecs,language,activeBookId}=input;
   const {findActiveRunningTask}=sessionRuntime;
   const executionsById = new Map(collectedToolExecs.map(execution => [execution.id, execution]));
-  const {publishExecutionTarget,refreshBookSessionFromTranscript}=session;
+  const {publishExecutionTarget,publishTitleFromSnapshot}=session;
 
 
       // The surface agent should speak the user's language, not just the project default.
@@ -152,7 +152,9 @@ export async function executeStudioChatRequest(c:Context,input:ChatStudioExecuti
         instruction,
       );
 
-      session.current = await loadBookSession(root, session.current.sessionId) ?? session.current;
+      // Read exactly one authoritative post-turn snapshot. The branches
+      // below publish metadata but do not mutate the session transcript.
+      session.current=await loadBookSession(root,session.current.sessionId)??session.current;
 
       if (result.responseText && result.completion?.status !== "blocked") {
         const actionExecutionError = validateAgentActionExecution({
@@ -196,19 +198,19 @@ export async function executeStudioChatRequest(c:Context,input:ChatStudioExecuti
 
       if (result.completion?.status === "blocked") {
         if (resolveCreatedBookIdFromToolExecs(collectedToolExecs)) await finalizeCreatedBook();
-        await refreshBookSessionFromTranscript();
+        publishTitleFromSnapshot();
         return c.json({
           error: { code: "AGENT_TASK_INCOMPLETE", message: result.completion.message },
           completionStatus: result.completion.status,
           response: result.completion.message,
           session: workSessionResponseMetadata(session.current),
-          details: { toolExecutions: collectedToolExecs },
+          details: {toolExecutions:collectedToolExecs,...(result.auditWarning?{auditWarning:result.auditWarning}:{})},
         }, 422);
       }
 
       if (!result.responseText) {
         if (hasSuccessfulToolExec(collectedToolExecs, "propose_action")) {
-          await refreshBookSessionFromTranscript();
+          publishTitleFromSnapshot();
           broadcast("agent:complete", { instruction, activeBookId, sessionId: session.current.sessionId, sessionKind });
           return c.json({
             response: "",
@@ -247,7 +249,7 @@ export async function executeStudioChatRequest(c:Context,input:ChatStudioExecuti
           }, 502);
         }
 
-        await refreshBookSessionFromTranscript();
+        publishTitleFromSnapshot();
         const createdBookId = await finalizeCreatedBook();
         if (requestedIntent || createdBookId || hasSuccessfulToolOwnedResponse(collectedToolExecs)) {
           const responseSessionKind = session.current.sessionKind ?? sessionKind;
@@ -275,7 +277,7 @@ export async function executeStudioChatRequest(c:Context,input:ChatStudioExecuti
           response: emptyMessage,
         }, 502);
       }
-      await refreshBookSessionFromTranscript();
+      publishTitleFromSnapshot();
       await finalizeCreatedBook();
 
       const responseSessionKind = session.current.sessionKind ?? sessionKind;
@@ -284,7 +286,7 @@ export async function executeStudioChatRequest(c:Context,input:ChatStudioExecuti
       return c.json({
         response: hasSuccessfulToolOwnedResponse(collectedToolExecs) ? "" : result.responseText,
         completionStatus: result.completion?.status,
-        details: { toolExecutions: collectedToolExecs },
+        details: {toolExecutions:collectedToolExecs,...(result.auditWarning?{auditWarning:result.auditWarning}:{})},
         session: {
           ...workSessionResponseMetadata(session.current),
           ...(session.current.bookId ? { activeBookId: session.current.bookId } : {}),

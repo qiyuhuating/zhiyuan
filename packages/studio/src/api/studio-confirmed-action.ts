@@ -448,7 +448,8 @@ export async function executeConfirmedProductionAction(args: {
     exec.status = "error";
     exec.completedAt = Date.now();
     exec.error = message;
-    await args.onTaskChange(exec);
+    try{await args.onTaskChange(exec);}
+    catch(snapshotError){process.emitWarning("Cannot save failed production task snapshot: "+String(snapshotError));}
     broadcast("tool:end", {
       sessionId: args.streamSessionId,
       id,

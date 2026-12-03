@@ -69,6 +69,12 @@ try {
 }`;
   await writeFile(join(consumer, "studio-probe.mjs"), probe);
   run([join(consumer, "studio-probe.mjs")], consumer, {timeout: 30_000});
+  const loopbackEnv={...process.env,NO_PROXY:"127.0.0.1",no_proxy:"127.0.0.1"};
+  for(const key of ["INKOS_LLM_PROXY_URL","HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","http_proxy","https_proxy","all_proxy"])
+    delete loopbackEnv[key];
+  run([join(workspace,"scripts/verify-studio-request-replay.mjs"),consumer,installed],consumer,{
+    env:loopbackEnv,timeout:30_000,
+  });
   run([join(workspace, "benchmarks/active-tool-loop-replay.mjs")], workspace, {
     env: {...process.env, ZHIYUAN_BENCH_CORE_DIST: join(core, "dist")},
     timeout: 120_000,

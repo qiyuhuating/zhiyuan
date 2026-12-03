@@ -6,7 +6,7 @@ import { type RecoveryIndex } from "../interaction/transcript-recovery-index.js"
 import { type SessionKind } from "../interaction/session.js";
 import { type ActivatedSkillGuidance } from "./skill-tool.js";
 import { CreativeHarnessRuntime, type AgentExecutionMode, type HarnessEpisodeHandle } from "../harness/runtime.js";
-import { CreativeEpisodeStore } from "../harness/episode-store.js";
+import { CreativeEpisodeStore, type EpisodePersistenceError } from "../harness/episode-store.js";
 import { type AgentSessionConfig, type AgentWorkTransition } from "./agent-session-contracts.js";
 
 // ---------------------------------------------------------------------------
@@ -17,6 +17,7 @@ export interface CachedAgent {
   activeActions: number;
   hasDelivery: boolean;
   deliveryFailed: boolean;
+  actionPersistenceError?: EpisodePersistenceError;
   artifactDeliveries: TurnArtifactDeliveries;
   pendingWorkTransition?: AgentWorkTransition;
   completedPlayScene?: string;

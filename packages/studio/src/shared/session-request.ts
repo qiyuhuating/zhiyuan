@@ -66,6 +66,8 @@ export interface StudioChatRequestSnapshot {
   readonly baselineWork?: WorkManifest | null;
   readonly sessionId: string;
   readonly requestId: string;
+  /** Bounded replay protection for accepted requests preceding this snapshot. */
+  readonly recentRequestIds?: ReadonlyArray<string>;
   readonly startedAt: number;
   readonly status: "running" | "completed" | "failed" | "cancelled";
   readonly completedAt?: number;
@@ -73,4 +75,9 @@ export interface StudioChatRequestSnapshot {
   readonly toolExecutions?: ReadonlyArray<ToolExecution>;
   readonly retry?: FailedSendRecord;
   readonly error?: { readonly code: string; readonly message: string };
+}
+
+/** An ambiguous action cannot have an automatic retry affordance. */
+export function isUnconfirmedActionFailure(code:unknown):code is "ACTION_EFFECT_UNCONFIRMED"|"EPISODE_WRITE_OUTCOME_UNKNOWN"{
+  return code==="ACTION_EFFECT_UNCONFIRMED"||code==="EPISODE_WRITE_OUTCOME_UNKNOWN";
 }
