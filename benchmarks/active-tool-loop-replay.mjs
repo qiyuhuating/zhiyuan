@@ -9,7 +9,13 @@ import {spawn} from "node:child_process";
 import {fileURLToPath,pathToFileURL} from "node:url";
 import {performance,monitorEventLoopDelay,PerformanceObserver} from "node:perf_hooks";
 
-const count=48, sessionId="active-tool-loop";
+const count=Number(process.env.INKOS_REPLAY_TOOL_CALLS??48), sessionId="active-tool-loop";
+const repetitions=Number(process.env.ZHIYUAN_REPLAY_REPETITIONS??1);
+const verifyWire=process.env.ZHIYUAN_REPLAY_WIRE_DIGESTS==="1";
+const diskMetrics=process.env.ZHIYUAN_AUDIT_DISK_METRICS==="1";
+if(!Number.isSafeInteger(count)||count<2||!Number.isSafeInteger(repetitions)||repetitions<1)
+  throw new Error("Invalid tool count or replay repetitions");
+const p95=values=>values.slice().sort((a,b)=>a-b)[Math.ceil(values.length*.95)-1]??null;
 if(process.argv[2]==="worker"){
   const [, , ,root,baseUrl,scope]=process.argv;
   const dist=process.env.ZHIYUAN_BENCH_CORE_DIST
@@ -17,7 +23,7 @@ if(process.argv[2]==="worker"){
     : new URL("../packages/core/dist/",import.meta.url);
   // Optional transport measurement, outside production. Count bytes produced by
   // the actual snapshot encoder, not estimates from reconstructed SQL rows.
-  let auditTransportBytes=0,auditTransportSnapshots=0;
+  let auditTransportBytes=0,auditTransportSnapshots=0,auditDeltaFrames=0,auditDeltaMessages=0;
   if(process.env.ZHIYUAN_AUDIT_WIRE_METRICS==="1"){
     const {default:v8}=await import("node:v8");
     const {syncBuiltinESMExports}=await import("node:module");
@@ -26,6 +32,7 @@ if(process.argv[2]==="worker"){
       const bytes=original(value);
       if(value?.context?.messages||value?.payload?.context?.messages){
         auditTransportBytes+=bytes.byteLength;auditTransportSnapshots++;
+        if(value?.context?.base){auditDeltaFrames++;auditDeltaMessages+=value.context.base.length;}
       }
       return bytes;
     };
@@ -134,13 +141,29 @@ if(process.argv[2]==="worker"){
       : {n:0,bytes:0};
     output.auditPayloadBytes=row.bytes+fragments.bytes;
     output.auditEvents=row.events;
+    if(diskMetrics)output.sqlitePageBytes=db.prepare("PRAGMA page_count").get().page_count*
+      db.prepare("PRAGMA page_size").get().page_size;
     output.auditFragments=fragments.n;
     const {CreativeEpisodeStore}=await import(new URL("harness/episode-store.js",dist).href);
     const ledger=new CreativeEpisodeStore(ledgerPath);
     try{
       let logical=0, count=0;
       for(const episode of ledger.listEpisodes()){
-        for(const event of ledger.listEvents(episode.id)){
+        const readAt=diskMetrics?performance.now():0;
+        const events=ledger.listEvents(episode.id);
+        if(diskMetrics){
+          output.auditReadAllMs=(output.auditReadAllMs??0)+performance.now()-readAt;
+          let after=-1,pageCount=0;
+          const pageAt=performance.now();
+          do{
+            const page=ledger.listEventPage(episode.id,after,32);
+            pageCount+=page.events.length;
+            after=page.nextAfter;
+          }while(after!==null);
+          output.auditPagedReadMs=(output.auditPagedReadMs??0)+performance.now()-pageAt;
+          assert.equal(pageCount,events.length);
+        }
+        for(const event of events){
           if(event.type!=="model-call-started"&&event.type!=="model-call-completed")continue;
           logical+=Buffer.byteLength(JSON.stringify(event.payload));count++;
           if(event.type==="model-call-started")assert.ok(Array.isArray(event.payload.context.messages));
@@ -151,21 +174,23 @@ if(process.argv[2]==="worker"){
       assert.ok(logical>=row.bytes);
     }finally{ledger.close();}
   }finally{db.close();}
-  if(process.env.ZHIYUAN_AUDIT_WIRE_METRICS==="1")Object.assign(output,{auditTransportBytes,auditTransportSnapshots});
+  if(process.env.ZHIYUAN_AUDIT_WIRE_METRICS==="1")Object.assign(output,{auditTransportBytes,auditTransportSnapshots,auditDeltaFrames,auditDeltaMessages});
   evictAgentCache(sessionId);
   console.log(JSON.stringify(output));
 }else{
   const root=await mkdtemp(join(tmpdir(),"inkos-loop-replay-"));
   let requests=0,mainCalls=0,summaryCalls=0,summaryBytes=0,requestBytes=0,archiveId="";
+  let arrivals=[],wireDigests=[];
   const server=createServer(async(req,res)=>{
     const chunks=[];for await(const chunk of req)chunks.push(chunk);
     const raw=Buffer.concat(chunks),body=JSON.parse(raw.toString("utf8"));requests++;requestBytes+=raw.length;
+    if(verifyWire)wireDigests.push(createHash("sha256").update(raw).digest("hex"));
     if(requests>count+20){res.writeHead(400);res.end("Fixture request limit exceeded");return;}
     let message,finishReason="tool_calls";
     if(body.tool_choice==="none"){
       summaryCalls++;summaryBytes+=raw.length;finishReason="stop";message={content:"Recorded reads; exact bytes are available in the session archive."};
     }else{
-      mainCalls++;
+      mainCalls++;arrivals.push(performance.now());
       if(mainCalls===2){
         const latest=body.messages.find(m=>m.role==="tool"&&m.tool_call_id==="call-1");
         archiveId=JSON.parse(latest.content).archivedResult.id;
@@ -179,18 +204,26 @@ if(process.argv[2]==="worker"){
   });
   server.listen(0,"127.0.0.1");await once(server,"listening");
   const url="http://127.0.0.1:"+server.address().port+"/v1";
+  // This fixture has no external endpoint. Keep host proxy configuration
+  // intact and give the loopback-only child a direct model transport.
+  const fixtureEnv={...process.env,NO_PROXY:"127.0.0.1",no_proxy:"127.0.0.1"};
+  for(const key of ["INKOS_LLM_PROXY_URL","HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","http_proxy","https_proxy","all_proxy"])
+    delete fixtureEnv[key];
   try{
     const samples=[];
-    for(const scope of ["full","window","window","full"]){
-      requests=mainCalls=summaryCalls=summaryBytes=requestBytes=0;archiveId="";
+    for(const scope of Array.from({length:repetitions},()=>["full","window","window","full"]).flat()){
+      requests=mainCalls=summaryCalls=summaryBytes=requestBytes=0;archiveId="";arrivals=[];wireDigests=[];
       const dir=join(root,"run-"+samples.length);await mkdir(dir,{recursive:true});
       await writeFile(join(dir,"evidence.txt"),"证据：完整正文与记录。".repeat(4000));
-      const child=spawn(process.execPath,["--expose-gc",fileURLToPath(import.meta.url),"worker",dir,url,scope],{stdio:["ignore","pipe","pipe"]});
+      const child=spawn(process.execPath,["--expose-gc",fileURLToPath(import.meta.url),"worker",dir,url,scope],{stdio:["ignore","pipe","pipe"],env:fixtureEnv});
       let stdout="",stderr="";child.stdout.on("data",b=>stdout+=b);child.stderr.on("data",b=>stderr+=b);
       const [code]=await once(child,"close");assert.equal(code,0,stderr+"\n"+stdout);
       assert.equal(mainCalls,count+1);
       const auditTimings=stderr.split(/\r?\n/).filter(line=>line.startsWith("ZHIYUAN_AUDIT_TIMING ")).map(line=>JSON.parse(line.slice("ZHIYUAN_AUDIT_TIMING ".length)));
-      samples.push({...JSON.parse(stdout.trim()),requests,summaryCalls,summaryBytes,requestBytes,...(auditTimings.length?{auditTimings}:{})});
+      const roundTrips=arrivals.slice(1).map((at,i)=>at-arrivals[i]);
+      samples.push({...JSON.parse(stdout.trim()),requests,summaryCalls,summaryBytes,requestBytes,
+        final32ToolRoundTripP95Ms:p95(roundTrips.slice(-32)),
+        ...(verifyWire?{wireDigests}:{}),...(auditTimings.length?{auditTimings}:{})});
     }
     // Pi 1.7 records durationMs; compare exact tool payload rather than variable timing metadata.
     for(const sample of samples)assert.equal(sample.payloadDigest,samples[0].payloadDigest);
