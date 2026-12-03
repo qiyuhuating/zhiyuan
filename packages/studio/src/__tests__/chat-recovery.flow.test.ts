@@ -104,7 +104,9 @@ describe('agent-completion.flow', () => {
       const first = await app.request("/api/v1/agent", post(firstRequest));
       expect(first.status,await first.clone().text()).toBe(200);
       expect(await first.json()).toMatchObject({completionStatus:"answered",response:outcomes[0].message,
-        session:{title:"Explain a scene.",sessionId:session.sessionId}});
+        session:{sessionId:session.sessionId}});
+      const savedTitle=await(await app.request(`/api/v1/sessions/${session.sessionId}`)).json();
+      expect(savedTitle.session.title).toBe("Explain a scene.");
       // Simulate a client that did not receive this response, even across a server restart.
       const recreated=createStudioServer({} as never,root);
       const duplicate=await recreated.request("/api/v1/agent",post(firstRequest));
