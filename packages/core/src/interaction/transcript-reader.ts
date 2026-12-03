@@ -13,6 +13,19 @@ export async function transcriptFileIdentity(path: string) {
   }
 }
 
+export async function transcriptEndsWithLineFeed(path:string,size:bigint):Promise<boolean>{
+  if(size===0n)return true;
+  const end=Number(size);
+  if(!Number.isSafeInteger(end)||end<1)throw new Error("Invalid transcript size.");
+  const file=await open(path,"r");
+  try{
+    const byte=Buffer.allocUnsafe(1);
+    const result=await file.read(byte,0,1,end-1);
+    if(result.bytesRead!==1)throw new Error("Transcript changed during boundary read.");
+    return byte[0]===10;
+  }finally{await file.close();}
+}
+
 /** Verify the small terminal record just before an indexed offset. */
 export async function verifyTranscriptBoundary(path: string, offset: number, sessionId: string, seq: number): Promise<boolean> {
   if (!Number.isSafeInteger(offset) || offset < 1) return false;

@@ -88,6 +88,25 @@ describe("streamed transcript recovery index",()=>{
     }finally{warning.mockRestore();await rm(root,{recursive:true,force:true});}
   });
 
+  it("separates a new append from a valid legacy final record without a line feed",async()=>{
+    const root=await mkdtemp(join(tmpdir(),"inkos-transcript-legacy-eof-"));
+    try{
+      const oldEvents=request(1,"旧记录 📖");
+      const path=transcriptPath(root,sessionId);
+      await mkdir(join(root,".inkos","sessions"),{recursive:true});
+      const original=oldEvents.map(event=>JSON.stringify(event)).join("\r\n");
+      await writeFile(path,original);
+      expect(await readTranscriptEvents(root,sessionId)).toEqual(oldEvents);
+      const appended=request(5,"新记录 😀");
+      await appendTranscriptSequenceEvents(root,sessionId,({nextSeq})=>{
+        expect(nextSeq).toBe(5);
+        return appended;
+      });
+      expect(await readTranscriptEvents(root,sessionId)).toEqual([...oldEvents,...appended]);
+      expect((await readFile(path,"utf8")).startsWith(original+"\n")).toBe(true);
+    }finally{await rm(root,{recursive:true,force:true});}
+  });
+
   it("reads lossless byte-cursor pages across Unicode records and rejects a stale cursor",async()=>{
     const root=await mkdtemp(join(tmpdir(),"inkos-transcript-pages-"));
     try{
