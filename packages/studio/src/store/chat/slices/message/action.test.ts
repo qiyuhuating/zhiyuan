@@ -79,6 +79,22 @@ describe("chat message actions", () => {
     expect(fakeEventSources[0]!.closed).toBe(true);
   });
 
+  it("displays an unstreamed reply when the two clock reads straddle a millisecond", async () => {
+    const store = createTestStore();
+    const sessionId = store.getState().createDraftSession(null, "chat");
+    store.getState().setSelectedModel("fixture", "custom");
+    fetchJson.mockResolvedValueOnce({session:{sessionId,bookId:null,sessionKind:"chat"}})
+      .mockResolvedValueOnce({response:"Persisted conversational reply",session:{sessionId,sessionKind:"chat"}});
+    let now = 1000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now++);
+    try {
+      await store.getState().sendMessage(sessionId, "Reply without stream events");
+      expect(store.getState().sessions[sessionId]!.messages).toEqual(expect.arrayContaining([
+        expect.objectContaining({role:"assistant",content:"Persisted conversational reply"}),
+      ]));
+    } finally { clock.mockRestore(); }
+  });
+
   it("discards queued deltas after a detached subscription is closed", async()=>{
     const store=createTestStore();
     const sessionId=store.getState().createDraftSession(null,"chat");
@@ -752,6 +768,49 @@ describe("chat message actions", () => {
     expect(fakeEventSources[1]?.closed).toBe(true);
     expect(store.getState().sessions[sessionId]).toMatchObject({ isStreaming: false, stream: null });
   });
+
+  it.each(["completed", "error"] as const)(
+    "does not restore a stale running snapshot after a task has become %s",
+    async (status) => {
+      const store = createTestStore();
+      const sessionId = await setupRunningTaskSession(store);
+      let finishChat!: (value: unknown) => void;
+      let returnProbe!: (value: unknown) => void;
+      fetchJson.mockClear()
+        .mockImplementationOnce(() => new Promise(resolve => { finishChat = resolve; }))
+        .mockImplementationOnce(() => new Promise(resolve => { returnProbe = resolve; }));
+      const sent = store.getState().sendMessage(sessionId, "Read status");
+      await vi.waitFor(() => expect(fakeEventSources).toHaveLength(2));
+      const active = store.getState().sessions[sessionId]!.stream as ReturnType<typeof subscribeStudioEvents>;
+      active.replay();
+      expect(fetchJson).toHaveBeenCalledWith(`/sessions/${sessionId}`);
+      const es = fakeEventSources[1]!;
+      es.emit("tool:end", {
+        sessionId,
+        id: "direct-short_run-1",
+        tool: "short_fiction_run",
+        resultText: "Final receipt",
+        isError: status === "error",
+      });
+      const terminal = findTaskExecution(store, sessionId);
+      expect(terminal?.status).toBe(status);
+      try {
+        returnProbe({sessionId, task:{sessionId, updatedAt:20, execution:{
+          id:"direct-short_run-1", tool:"short_fiction_run", label:"Production", startedAt:10, status:"running",
+        }}});
+        await new Promise<void>(resolve => queueMicrotask(resolve));
+        expect(findTaskExecution(store, sessionId)).toBe(terminal);
+        expect(store.getState().sessions[sessionId]).toMatchObject({stream:active,isChatStreaming:true});
+        // A genuinely new task is allowed to start even if the earlier ID is terminal.
+        es.emit("task:snapshot",{sessionId,execution:{id:"next-task",tool:"short_fiction_run",label:"Next task",startedAt:30,status:"running"}});
+        expect(store.getState().sessions[sessionId]!.messages.flatMap(x=>x.toolExecutions??[]))
+          .toContainEqual(expect.objectContaining({id:"next-task",status:"running"}));
+      } finally {
+        finishChat({response:"Chat reply",session:{sessionId,sessionKind:"short"}});
+        await sent;
+      }
+    },
+  );
 
   it("keeps the streaming chat open when a terminal task snapshot lands mid-chat", async () => {
     const store = createTestStore();

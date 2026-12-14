@@ -304,18 +304,25 @@ export function mergeTaskExecution(
   return mergeToolExecution(messages, execution);
 }
 
-export function hasInFlightExecution(
+function hasMatchingExecution(
   messages: ReadonlyArray<Message>,
   executionId: string,
+  matchStatus: (status: ToolExecution["status"]) => boolean,
 ): boolean {
-  const inFlight = (execution: ToolExecution): boolean =>
-    execution.id === executionId
-    && (execution.status === "running" || execution.status === "processing");
-
+  const matches = (execution: ToolExecution): boolean =>
+    execution.id === executionId && matchStatus(execution.status);
   return messages.some((message) =>
-    (message.toolExecutions?.some(inFlight) ?? false)
-    || (message.parts?.some((part) => part.type === "tool" && inFlight(part.execution)) ?? false),
+    (message.toolExecutions?.some(matches) ?? false)
+    || (message.parts?.some((part) => part.type === "tool" && matches(part.execution)) ?? false),
   );
+}
+
+export function hasInFlightExecution(messages: ReadonlyArray<Message>, executionId: string): boolean {
+  return hasMatchingExecution(messages, executionId, status => status === "running" || status === "processing");
+}
+
+export function hasTerminalExecution(messages: ReadonlyArray<Message>, executionId: string): boolean {
+  return hasMatchingExecution(messages, executionId, status => status === "completed" || status === "error");
 }
 
 /**

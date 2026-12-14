@@ -10,6 +10,7 @@ import {
   getOrCreateStream,
   hasAnyInFlightExecution,
   hasInFlightExecution,
+  hasTerminalExecution,
   mergeTaskExecution,
   replaceLast,
   resolveToolLabel,
@@ -421,13 +422,15 @@ export function attachSessionStreamListeners({
       // 收尾一个当前确实还在运行中的任务卡（刷新恢复场景）；如果本会话没有在
       // 跟踪这个任务，说明它是上一轮已结束任务的残留快照，直接忽略——否则
       // 会把本轮新建立的流关掉，导致后续实时事件全部丢失。
-      if (!running && !hasInFlightExecution(get().sessions[sessionId]?.messages ?? [], execution.id)) {
-        return;
-      }
+      const runtime = get().sessions[sessionId];
+      const messages = runtime?.messages ?? [];
+      // A reconnect probe can capture "running" before tool:end and arrive
+      // after it. A new execution has a new ID; this one cannot start again.
+      if (running ? hasTerminalExecution(messages, execution.id) : !hasInFlightExecution(messages, execution.id)) return;
       // 聊天轮正在流式时收到终态快照（任务刚结束、新连接建立时服务端重放）：
       // 只收尾任务卡，连接与流式状态保持不动，由聊天轮自己收尾——否则会把
       // 正在跑的聊天流关掉，本轮增量全部丢失。
-      const chatStreaming = Boolean(get().sessions[sessionId]?.isChatStreaming);
+      const chatStreaming = Boolean(runtime?.isChatStreaming);
       const keepStream = running || chatStreaming;
       set((state) => ({
         sessions: updateSession(state.sessions, sessionId, (runtime) => ({
