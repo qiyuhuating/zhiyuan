@@ -646,10 +646,10 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
     const instruction = skillDirectives.instruction;
     const requestedSkills = mergeSkillIds(skillDirectives.requestedSkills, options?.requestedSkills);
     const disabledSkills = mergeSkillIds([], options?.disabledSkills);
-    const streamTs = Date.now() + 1;
+    const userTimestamp = Date.now();
+    const streamTs = userTimestamp + 1;
     sourceRequestId = nanoid();
     const userContent = formatUserMessageForDisplay(userInstruction, attachments);
-    const userTimestamp = Date.now();
 
     set((state) => ({
       input: "",
@@ -708,7 +708,7 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
       const responseToolExecutions = data.details?.toolExecutions ?? [];
       applyResponseSession(sessionId, data.session, workId ?? session.bookId);
       const hasStream = Boolean(
-        get().sessions[sessionId]?.messages.some((message) => message.timestamp === streamTs),
+        get().sessions[sessionId]?.messages.some((message) => message.role === "assistant" && message.timestamp === streamTs),
       );
       const attachResponseTools = () => {
         if (responseToolExecutions.length === 0) return;
@@ -801,7 +801,7 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
       // Always settle its remaining progress on transport failure; independent
       // background executions keep their own lifecycle.
       const hasStream = Boolean(
-        get().sessions[sessionId]?.messages.some((message) => message.timestamp === streamTs),
+        get().sessions[sessionId]?.messages.some((message) => message.role === "assistant" && message.timestamp === streamTs),
       );
       if (hasStream) {
         get().replaceStreamWithError(sessionId, streamTs, errorMessage);
