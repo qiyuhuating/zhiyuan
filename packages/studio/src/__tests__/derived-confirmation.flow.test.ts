@@ -6,6 +6,15 @@ import {join} from 'node:path';
 import {it,expect} from 'vitest';
 import {createWorkManifest,saveWorkManifest,syncWorkSourceArtifacts,loadWorkManifest,StateManager} from '@actalk/inkos-core';
 import {createStudioServer} from '../api/server.js';
+import {ConfirmedActionExecutionError,formatAgentActionFailure} from '../api/studio-action-results.js';
+
+it("preserves an unknown Work effect when the confirmed task wraps the failure",()=>{
+ const cause=Object.assign(new Error("fixture unknown"),{code:"ACTION_EFFECT_UNCONFIRMED"});
+ const wrapped=new ConfirmedActionExecutionError("task error",{id:"task",tool:"fixture",label:"Fixture",status:"error",startedAt:1},cause);
+ const result=formatAgentActionFailure(wrapped,"en");
+ expect(result).toMatchObject({code:"ACTION_EFFECT_UNCONFIRMED",status:409});
+ expect(result.message).toContain("check the saved Work");
+});
 
 it('preserves a confirmed source revision and chapter bounds through the actual API before a producer failure',async()=>{
  const root=await mkdtemp(join(tmpdir(),'inkos-confirmed-source-'));let calls=0;

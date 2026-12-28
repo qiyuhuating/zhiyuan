@@ -1,6 +1,6 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
+import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { Type } from "@sinclair/typebox";
 import { ActionResultSchema, ActionArtifactRefSchema, type ActionArtifactRef, type ActionResult, type ActionRisk, type WorkManifest } from "./contracts.js";
 import { CapabilityRegistry, defineCapabilityAction, type Capability, type CapabilityExecutionContext } from "./capability-registry.js";

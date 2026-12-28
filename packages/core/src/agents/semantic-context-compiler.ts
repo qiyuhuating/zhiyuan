@@ -1,6 +1,6 @@
 import { BaseAgent } from "./base.js";
 import type { ContextFragment, SemanticContextCompileResult } from "../harness/context-compiler.js";
-import { estimateTextTokens } from "../llm/provider.js";
+import { estimateTextTokens } from "../llm/context-budget.js";
 import { semanticInputBudget, splitTextByEstimatedTokens } from "../llm/semantic-input.js";
 
 export interface SemanticContextCompilerInput {
@@ -54,7 +54,7 @@ export class SemanticContextCompilerAgent extends BaseAgent {
         maxTokens: Math.min(this.ctx.client.defaults.maxTokens, perChunkOutput),
       });
       const content = response.content.trim();
-      if (!content) throw new Error(`Semantic context compiler returned empty output for chunk ${index + 1}/${chunks.length}.`);
+      if (!content) throw Object.assign(new Error(`Semantic context compiler returned empty output for chunk ${index + 1}/${chunks.length}.`),{code:"CONTEXT_EMPTY_RESULT"});
       compiled.push(content);
     }
     let content = compiled.join("\n\n");
@@ -75,10 +75,10 @@ export class SemanticContextCompilerAgent extends BaseAgent {
         maxTokens: Math.min(this.ctx.client.defaults.maxTokens, Math.max(256, input.maxTokens)),
       });
       content = response.content.trim();
-      if (!content) throw new Error("Semantic context recompilation returned empty output.");
+      if (!content) throw Object.assign(new Error("Semantic context recompilation returned empty output."),{code:"CONTEXT_EMPTY_RESULT"});
     }
     if (estimateTextTokens(content) > input.maxTokens) {
-      throw new Error(`Semantically recompiled context still exceeds its budget: ${estimateTextTokens(content)}/${input.maxTokens} tokens.`);
+      throw Object.assign(new Error(`Semantically recompiled context still exceeds its budget: ${estimateTextTokens(content)}/${input.maxTokens} tokens.`),{code:"CONTEXT_OUTPUT_OVER_BUDGET"});
     }
     return { content, sourceIds };
   }

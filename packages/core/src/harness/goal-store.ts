@@ -359,13 +359,20 @@ export class GoalStore {
     });
   }
 
-  cancel(id: string): void {
+  cancel(id: string, abandonUnresolved = false): void {
     this.transaction(() => {
       const snapshot = this.snapshot(id);
-      if (snapshot.status==="completed" || snapshot.status==="cancelled" || snapshot.tasks.some(task=>task.status==="running" || task.status==="verifying" || task.status==="paused"))
-        return conflict("Resolve in-flight or ambiguous attempts before cancellation.");
-      this.prepare("UPDATE runtime_goal_tasks SET status='cancelled' WHERE goal_id=? AND status='pending'").run(id);
+      if (snapshot.status==="completed" || snapshot.status==="cancelled" || snapshot.tasks.some(task=>task.status==="running" || task.status==="verifying"))
+        return conflict("Resolve in-flight attempts before cancellation.");
+      const unresolved = snapshot.tasks.filter(task=>task.status==="paused");
+      if (unresolved.length && !abandonUnresolved)
+        return conflict("Explicit acknowledgement is required to abandon unresolved attempts; their effects are not rolled back.");
+      for (const task of unresolved) {
+        this.event(id,"abandoned-unresolved",task.id,task.attemptId??undefined,task.evidence??undefined);
+      }
+      this.prepare("UPDATE runtime_goal_tasks SET status='cancelled' WHERE goal_id=? AND status IN ('pending','paused')").run(id);
       this.prepare("UPDATE runtime_goals SET status='cancelled' WHERE id=?").run(id);
+      this.event(id,"cancelled");
     });
   }
 

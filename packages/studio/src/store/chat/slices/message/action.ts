@@ -1,3 +1,4 @@
+import { isUnconfirmedActionFailure } from "../../../../shared/session-request";
 import type { StateCreator } from "zustand";
 import { nanoid } from "nanoid";
 import { subscribeStudioEvents } from "../../../../lib/studio-events";
@@ -178,7 +179,7 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
               isChatStreaming: chatRunning,
               detachedChatRequestId: chatRunning ? data.chatRequest!.requestId : undefined,
               ...(failedRequest ? {
-                lastFailedSend: failedRequest.retry ?? runtime?.lastFailedSend,
+                lastFailedSend: isUnconfirmedActionFailure(failedRequest.error?.code)?undefined:failedRequest.retry??runtime?.lastFailedSend,
                 lastError: failureMessage,
               } : {}),
               ...(data.chatRequest?.status === "completed" || data.chatRequest?.status === "cancelled"
@@ -731,7 +732,8 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
         }
         // 用户中途主动停止（abortSession）会先把 isChatStreaming 置回 false：
         // 那不算失败，不记录重试。
-        if (get().sessions[sessionId]?.isChatStreaming) rememberFailedSend();
+        if (get().sessions[sessionId]?.isChatStreaming && !isUnconfirmedActionFailure(typeof data.error==="object"?data.error.code:undefined))
+          rememberFailedSend();
       } else if (finalContent) {
         if (hasStream) {
           get().finalizeStream(sessionId, streamTs, finalContent, toolCall);
@@ -781,6 +783,13 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
       const payload = (error as { payload?: AgentResponse })?.payload;
       // Explicit stop or a newer request already owns this session's UI.
       if (get().sessions[sessionId]?.stream !== streamEs) return;
+      if (typeof payload?.error==="object" && payload.error?.code==="CHAT_REQUEST_REPLAYED") {
+        // The server already accepted this ID. Recover the saved session,
+        // never create a new submission just to replace an HTTP reply.
+        if (!await get().loadSessionDetail(sessionId,true) && get().sessions[sessionId]?.stream===streamEs)
+          get().addErrorMessage(sessionId,tr("请求已经受理，请重新打开会话查看保存的结果。","This request was already accepted. Reopen the session to see the saved result."));
+        return;
+      }
       if ((error instanceof TypeError || error instanceof SyntaxError
         || (error instanceof Error && error.name === "AbortError"))
         && get().sessions[sessionId]?.isChatStreaming) {
@@ -796,7 +805,8 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
       const errorMessage = error instanceof Error ? error.message : String(error);
       // 用户主动停止会先把 isChatStreaming 置回 false，被中止的请求随后 reject 到
       // 这里：那不算失败，不记录重试；真正的请求失败此刻 isChatStreaming 仍为 true。
-      if (get().sessions[sessionId]?.isChatStreaming) rememberFailedSend();
+      if (get().sessions[sessionId]?.isChatStreaming && !isUnconfirmedActionFailure(typeof payload?.error==="object"?payload.error?.code:undefined))
+        rememberFailedSend();
       // An earlier recoverable tool error does not terminate this request.
       // Always settle its remaining progress on transport failure; independent
       // background executions keep their own lifecycle.

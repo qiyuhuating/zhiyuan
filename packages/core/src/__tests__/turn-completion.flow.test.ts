@@ -8,7 +8,7 @@ import { runAgentSession, abortAgentSession, turnHasObservableOutcome } from "..
 import { loadBookSession } from "../interaction/book-session-store.js";
 import { readTranscriptEvents } from "../interaction/session-transcript.js";
 import { listWorkManifests } from "../harness/work-store.js";
-import { type Model } from "@mariozechner/pi-ai";
+import { type Model } from "@earendil-works/pi-ai";
 
 it("answers a question, rejects an unevidenced delivery, creates a Work and restores its explicit completion", async () => {
   const root = await mkdtemp(join(tmpdir(), "inkos-turn-completion-"));

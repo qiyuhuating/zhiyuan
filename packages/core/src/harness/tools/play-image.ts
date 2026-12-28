@@ -5,7 +5,7 @@ import { withWorkMutationScope, runInWorkMutationQueue } from '../../utils/work-
 import { syncWorkSourceArtifacts } from '../source-sync.js';
 import type { ActionArtifactRef } from '../contracts.js';
 import { Type } from '@sinclair/typebox';
-import type { AgentTool } from '@mariozechner/pi-agent-core';
+import type { AgentTool } from '@earendil-works/pi-agent-core';
 
 const Parameters=Type.Object({target:Type.Union([Type.Literal('entity'),Type.Literal('scene')]),
   entityId:Type.Optional(Type.String()),

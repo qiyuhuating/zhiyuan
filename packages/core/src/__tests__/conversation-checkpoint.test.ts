@@ -11,7 +11,7 @@ import { deleteBookSession } from "../interaction/book-session-store.js";
 import { splitTextByEstimatedTokens } from "../llm/semantic-input.js";
 import { reduceSemanticText } from "../llm/semantic-reduction.js";
 import { estimateTextTokens } from "../llm/provider.js";
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 
 describe("durable conversation checkpoint", () => {
   it("recovers large summaries within bounded disk and decoding budgets", async () => {

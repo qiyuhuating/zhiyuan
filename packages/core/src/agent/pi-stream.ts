@@ -1,22 +1,21 @@
 import { admitModelCall } from "../pipeline/runtime-admission.js";
 import { modelAdmissionPriority } from "../llm/agent-trajectory.js";
-import { recordExecutionEvidence, recordExecutionEvidenceBatch } from "../harness/execution-evidence.js";
+import { recordExecutionEvidenceAsync, recordExecutionEvidenceBatchAsync } from "../harness/execution-evidence.js";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { createAssistantMessageEventStream, streamSimple } from "@mariozechner/pi-ai";
+import { createAssistantMessageEventStream, getCurrentTools } from "@earendil-works/pi-ai";
+import { toOpenAIChatMessages, encodeOpenAIChatRequest } from "./openai-chat-wire.js";
+import { streamPi as streamSimple } from "../llm/pi-runtime.js";
 import type {
   Api,
   AssistantMessage,
   AssistantMessageEventStream,
   Context,
   Model,
-  SimpleStreamOptions,
-  ToolCall,
-} from "@mariozechner/pi-ai";
+  SimpleStreamOptions as NativeStreamOptions,
+} from "@earendil-works/pi-ai";
 import {
-  assertWithinContextWindow,
   createRequestDeadline,
-  estimatePiContextTokens,
   guardAssistantMessageStream,
   withTransientLLMRetry,
   type StreamDeadlineOptions,
@@ -26,6 +25,11 @@ import {
   beginAgentModelCall,
 } from "../llm/agent-trajectory.js";
 import { fetchWithProxy } from "../utils/proxy-fetch.js";
+import { assertWithinContextWindow, estimatePiContextTokens } from "../llm/context-budget.js";
+
+export type SimpleStreamOptions = Omit<NativeStreamOptions,"toolChoice"> & {
+  toolChoice?: "auto" | "none" | "required" | {type:"function";function:{name:string}};
+};
 
 /**
  * The single Pi transport boundary used by both conversational and worker
@@ -37,16 +41,16 @@ function validateModelContext(model:Model<Api>,context:Context,options?:SimpleSt
     reservedOutputTokens:Number.isFinite(options?.maxTokens)?options!.maxTokens!:Number.isFinite(model.maxTokens)?model.maxTokens:4096});
 }
 type ModelAdmission={waitMs:number;model:string};
-function recordModelStart(admission:ModelAdmission|undefined,payload:Record<string,unknown>):void{
-  if(admission)recordExecutionEvidenceBatch([["model-admitted",admission],["model-call-started",payload]]);
-  else recordExecutionEvidence("model-call-started",payload);
+function recordModelStart(admission:ModelAdmission|undefined,payload:Record<string,unknown>):Promise<void>{
+  return admission ? recordExecutionEvidenceBatchAsync([["model-admitted",admission],["model-call-started",payload]])
+    : recordExecutionEvidenceAsync("model-call-started",payload);
 }
-function scheduleModelStream<TApi extends Api>(model:Model<TApi>,context:Context,options:SimpleStreamOptions|undefined,start:(admission:ModelAdmission)=>AssistantMessageEventStream):AssistantMessageEventStream {
+function scheduleModelStream<TApi extends Api>(model:Model<TApi>,context:Context,options:SimpleStreamOptions|undefined,start:(admission:ModelAdmission)=>Promise<AssistantMessageEventStream>):AssistantMessageEventStream {
   validateModelContext(model,context,options);
   const output=createAssistantMessageEventStream();
   const queuedAt=performance.now();
   void admitModelCall(modelAdmissionPriority(),options?.signal,async()=>{
-    const source=start({waitMs:performance.now()-queuedAt,model:model.id});
+    const source=await start({waitMs:performance.now()-queuedAt,model:model.id});
     for await(const event of source)output.push(event);
   }).catch(error=>{
     const message=emptyAssistantMessage(model);
@@ -59,14 +63,14 @@ function scheduleModelStream<TApi extends Api>(model:Model<TApi>,context:Context
 export function guardedPiStream<TApi extends Api>(model:Model<TApi>,context:Context,options?:SimpleStreamOptions,emptyRetries=1,deadlineOptions?:StreamDeadlineOptions):AssistantMessageEventStream {
   return scheduleModelStream(model,context,options,admission=>guardedPiStreamNow(model,context,options,emptyRetries,deadlineOptions,admission));
 }
-function guardedPiStreamNow<TApi extends Api>(
+async function guardedPiStreamNow<TApi extends Api>(
   model: Model<TApi>,
   context: Context,
   options?: SimpleStreamOptions,
   emptyRetries = 1,
   deadlineOptions?: StreamDeadlineOptions,
   admission?:ModelAdmission,
-): AssistantMessageEventStream {
+): Promise<AssistantMessageEventStream> {
   const reservedOutputTokens = Number.isFinite(options?.maxTokens)
     ? options!.maxTokens!
     : Number.isFinite(model.maxTokens)
@@ -80,7 +84,8 @@ function guardedPiStreamNow<TApi extends Api>(
   });
   const startedAt = performance.now();
   const modelCall = beginAgentModelCall();
-  recordModelStart(admission, { trace: modelCall, model: model.id, context, maxTokens: reservedOutputTokens });
+  await recordModelStart(admission, { trace: modelCall, model: model.id, context, maxTokens: reservedOutputTokens });
+  options?.signal?.throwIfAborted();
   const traceHeaders = agentTrajectoryHeaders(model.baseUrl, modelCall, 1, {
     effort: String(options?.reasoning ?? (model.reasoning ? "enabled" : "disabled")),
   });
@@ -88,6 +93,7 @@ function guardedPiStreamNow<TApi extends Api>(
     model,
     (signal) => streamSimple(model, context, {
       ...options,
+      toolChoice: options?.toolChoice === "none" ? "none" : "auto",
       headers: { ...(options?.headers ?? {}), ...traceHeaders },
       onPayload: async (payload, activeModel) => {
         let configured = explicitDeepSeekThinkingMode(payload, activeModel);
@@ -108,9 +114,10 @@ function guardedPiStreamNow<TApi extends Api>(
           }
         }
         const prepared = await options?.onPayload?.(configured, activeModel) ?? configured;
-        recordExecutionEvidence("model-request-prepared", { modelCallId: modelCall?.modelCallId, model: activeModel.id,
+        await recordExecutionEvidenceAsync("model-request-prepared", { modelCallId: modelCall?.modelCallId, model: activeModel.id,
           api: activeModel.api,
           parameters: prepared && typeof prepared === "object" ? Object.fromEntries(Object.entries(prepared).filter(([key]) => ["stream", "thinking", "max_tokens", "max_completion_tokens", "max_output_tokens", "tool_choice"].includes(key))) : {} });
+        signal.throwIfAborted();
         return prepared;
       },
       signal,
@@ -129,14 +136,14 @@ function guardedPiStreamNow<TApi extends Api>(
 export function guardedPiNonStreaming<TApi extends Api>(model:Model<TApi>,context:Context,options?:SimpleStreamOptions,proxyUrl?:string,emptyRetries=1):AssistantMessageEventStream {
   return scheduleModelStream(model,context,options,admission=>guardedPiNonStreamingNow(model,context,options,proxyUrl,emptyRetries,admission));
 }
-function guardedPiNonStreamingNow<TApi extends Api>(
+async function guardedPiNonStreamingNow<TApi extends Api>(
   model: Model<TApi>,
   context: Context,
   options?: SimpleStreamOptions,
   proxyUrl?: string,
   emptyRetries = 1,
   admission?:ModelAdmission,
-): AssistantMessageEventStream {
+): Promise<AssistantMessageEventStream> {
   if (model.api !== "openai-completions") return guardedPiStreamNow(model, context, options,undefined,undefined,admission);
   const reservedOutputTokens = Number.isFinite(options?.maxTokens)
     ? options!.maxTokens!
@@ -153,16 +160,18 @@ function guardedPiNonStreamingNow<TApi extends Api>(
   const output = emptyAssistantMessage(model);
   const startedAt = performance.now();
   const modelCall = beginAgentModelCall();
+  await recordModelStart(admission, { trace: modelCall, model: model.id, context, maxTokens: reservedOutputTokens });
+  options?.signal?.throwIfAborted();
   void (async () => {
     try {
-      recordModelStart(admission, { trace: modelCall, model: model.id, context, maxTokens: reservedOutputTokens });
       const payload: Record<string, unknown> = {
         model: model.id,
-        messages: toOpenAIChatMessages(context),
+        messages: options?.onPayload ? toOpenAIChatMessages(context) : [],
         stream: false,
       };
-      if (context.tools?.length) {
-        payload.tools = context.tools.map((tool) => ({
+      const tools = context.tools ?? getCurrentTools(context.messages);
+      if (tools.length) {
+        payload.tools = tools.map((tool) => ({
           type: "function",
           function: {
             name: tool.name,
@@ -177,6 +186,7 @@ function guardedPiNonStreamingNow<TApi extends Api>(
       if (toolChoice !== undefined) payload.tool_choice = toolChoice;
       const configured = explicitDeepSeekThinkingMode(payload, model);
       const transformed = await options?.onPayload?.(configured, model);
+      const requestBody = options?.onPayload ? JSON.stringify(transformed ?? configured) : encodeOpenAIChatRequest(configured as Record<string, unknown>, context);
       const json = await withTransientLLMRetry(async (attempt) => {
         const deadline = createRequestDeadline(options?.signal);
         const traceHeaders = agentTrajectoryHeaders(model.baseUrl, modelCall, attempt, {
@@ -192,7 +202,7 @@ function guardedPiNonStreamingNow<TApi extends Api>(
               ...(options?.headers ?? {}),
               ...traceHeaders,
             },
-            body: JSON.stringify(transformed ?? configured),
+            body: requestBody,
             signal: deadline.signal,
           }, proxyUrl);
           const raw = await response.text();
@@ -204,7 +214,7 @@ function guardedPiNonStreamingNow<TApi extends Api>(
           deadline.stop();
         }
       }, { signal: options?.signal });
-      populateAssistantMessage(output, json);
+      await populateAssistantMessage(output, json);
       emitCompletedMessage(eventStream, output);
     } catch (error) {
       output.stopReason = options?.signal?.aborted ? "aborted" : "error";
@@ -227,7 +237,7 @@ function missingRequiredTool(message: AssistantMessage, choice: unknown): boolea
   return !message.content.some(part => part.type === "toolCall" && (!name || part.name === name));
 }
 
-function observeModelStream(model: Model<Api>, modelCallId: string | undefined, startedAt: number, streaming: boolean, source: AssistantMessageEventStream, retry?: () => AssistantMessageEventStream, toolChoice?: unknown): AssistantMessageEventStream {
+function observeModelStream(model: Model<Api>, modelCallId: string | undefined, startedAt: number, streaming: boolean, source: AssistantMessageEventStream, retry?: () => Promise<AssistantMessageEventStream>, toolChoice?: unknown): AssistantMessageEventStream {
   const output = createAssistantMessageEventStream();
   let started = false;
   let firstTextMs: number | undefined;
@@ -246,6 +256,7 @@ function observeModelStream(model: Model<Api>, modelCallId: string | undefined, 
   };
   void (async () => {
     let lastPartial: AssistantMessage | undefined;
+    let terminalAuditStarted = false;
     try {
       let pendingStart: Parameters<typeof output.push>[0] | undefined;
       for await (const event of source) {
@@ -259,21 +270,23 @@ function observeModelStream(model: Model<Api>, modelCallId: string | undefined, 
         if (event.type === "start") { pendingStart = event; continue; }
         if (event.type === "error" && retry && event.error.stopReason !== "aborted"
           && (event.error as AssistantMessage & {errorCode?: string}).errorCode === "MODEL_STREAM_INACTIVITY") {
-          recordExecutionEvidence("model-call-completed", {modelCallId,status:"error",response:event.error,...timing(),
-            ...(lastPartial?.content.length?{partialOutput:lastPartial}:{})});
-          recordExecutionEvidence("model-call-retry", {modelCallId,reason:"MODEL_STREAM_INACTIVITY"});
-          for await (const retried of retry()) forward(retried);
+          terminalAuditStarted = true;
+          await recordExecutionEvidenceBatchAsync([["model-call-completed", {modelCallId,status:"error",response:event.error,...timing(),
+            ...(lastPartial?.content.length?{partialOutput:lastPartial}:{})}],["model-call-retry", {modelCallId,reason:"MODEL_STREAM_INACTIVITY"}]]);
+          for await (const retried of await retry()) forward(retried);
           return;
         }
         if (event.type === "done"
           && !discardedToolOutputs.has(event.message)
           && !lastPartial?.content.some(part => part.type === "toolCall")
           && !event.message.content.some(part => part.type === "toolCall" || (part.type === "text" && part.text.trim().length > 0))) {
-          recordExecutionEvidence("model-call-completed", { modelCallId, status: "empty", response: event.message, ...timing() });
+          terminalAuditStarted = true;
+          const completed={modelCallId,status:"empty",response:event.message,...timing()};
           if (retry) {
-            recordExecutionEvidence("model-call-retry", { modelCallId, reason: "MODEL_EMPTY_RESPONSE" });
-            for await (const retried of retry()) forward(retried);
+            await recordExecutionEvidenceBatchAsync([["model-call-completed",completed],["model-call-retry",{modelCallId,reason:"MODEL_EMPTY_RESPONSE"}]]);
+            for await (const retried of await retry()) forward(retried);
           } else {
+            await recordExecutionEvidenceAsync("model-call-completed",completed);
             const failure = { ...event.message, stopReason: "error" as const, errorCode: "MODEL_EMPTY_RESPONSE",
               errorMessage: "The provider completed without text or a tool call; the transport retry budget is exhausted." };
             output.push({ type: "error", reason: "error", error: failure });
@@ -282,11 +295,13 @@ function observeModelStream(model: Model<Api>, modelCallId: string | undefined, 
         }
         if (event.type === "done" && event.message.stopReason !== "length"
           && !discardedToolOutputs.has(event.message) && missingRequiredTool(event.message, toolChoice)) {
-          recordExecutionEvidence("model-call-completed", { modelCallId, status: "invalid_tool_choice", response: event.message, ...timing() });
+          terminalAuditStarted = true;
+          const completed={modelCallId,status:"invalid_tool_choice",response:event.message,...timing()};
           if (retry) {
-            recordExecutionEvidence("model-call-retry", { modelCallId, reason: "MODEL_REQUIRED_TOOL_MISSING" });
-            for await (const retried of retry()) forward(retried);
+            await recordExecutionEvidenceBatchAsync([["model-call-completed",completed],["model-call-retry",{modelCallId,reason:"MODEL_REQUIRED_TOOL_MISSING"}]]);
+            for await (const retried of await retry()) forward(retried);
           } else {
+            await recordExecutionEvidenceAsync("model-call-completed",completed);
             const failure = { ...event.message, stopReason: "error" as const, errorCode: "MODEL_REQUIRED_TOOL_MISSING",
               errorMessage: "The provider completed without the required tool call; the transport retry budget is exhausted." };
             output.push({ type: "error", reason: "error", error: failure });
@@ -294,16 +309,26 @@ function observeModelStream(model: Model<Api>, modelCallId: string | undefined, 
           return;
         }
         if (pendingStart) { forward(pendingStart); pendingStart = undefined; }
-        if (event.type === "done" || event.type === "error") recordExecutionEvidence("model-call-completed", {
-          modelCallId, status: event.type, response: event.type === "done" ? event.message : event.error, ...timing(),
-          ...((event.type === "error" || (event.type === "done" && event.message.stopReason === "length")) && lastPartial?.content.length ? { partialOutput: lastPartial } : {}),
-        });
+        if (event.type === "done" || event.type === "error") {
+          terminalAuditStarted = true;
+          await recordExecutionEvidenceAsync("model-call-completed", {
+            modelCallId, status: event.type, response: event.type === "done" ? event.message : event.error, ...timing(),
+            ...((event.type === "error" || (event.type === "done" && event.message.stopReason === "length")) && lastPartial?.content.length ? { partialOutput: lastPartial } : {}),
+          });
+        }
         forward(event);
       }
     } catch (error) {
       const message = emptyAssistantMessage(model);
       message.stopReason = "error"; message.errorMessage = String(error);
-      recordExecutionEvidence("model-call-completed", { modelCallId, status: "error", response: message, ...timing(), ...(lastPartial?.content.length ? { partialOutput: lastPartial } : {}) });
+      // A failed or ambiguous terminal audit is never retried or converted into success.
+      if (!terminalAuditStarted) {
+        try {
+          await recordExecutionEvidenceAsync("model-call-completed", { modelCallId, status: "error", response: message, ...timing(), ...(lastPartial?.content.length ? { partialOutput: lastPartial } : {}) });
+        } catch (auditError) {
+          message.errorMessage += "; audit persistence: " + String(auditError);
+        }
+      }
       output.push({ type: "error", reason: "error", error: message });
     } finally { output.end(); }
   })();
@@ -342,62 +367,7 @@ function explicitDeepSeekThinkingMode(payload: unknown, model: Model<Api>): unkn
   return body;
 }
 
-function toOpenAIChatMessages(context: Context): Array<Record<string, unknown>> {
-  const messages: Array<Record<string, unknown>> = [];
-  if (context.systemPrompt?.trim()) messages.push({ role: "system", content: context.systemPrompt });
-  for (const message of context.messages) {
-    if (message.role === "user") {
-      messages.push({ role: "user", content: openAIUserContent(message.content) });
-      continue;
-    }
-    if (message.role === "assistant") {
-      const text = message.content
-        .filter((part) => part.type === "text")
-        .map((part) => part.text)
-        .join("");
-      const reasoning = message.content.filter((part) => part.type === "thinking").map((part) => part.thinking).join("");
-      const toolCalls = message.content
-        .filter((part): part is ToolCall => part.type === "toolCall")
-        .map((part) => ({
-          id: part.id,
-          type: "function",
-          function: { name: part.name, arguments: JSON.stringify(part.arguments) },
-        }));
-      messages.push({
-        role: "assistant",
-        content: text || null,
-        ...(reasoning ? { reasoning_content: reasoning } : {}),
-        ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
-      });
-      continue;
-    }
-    const text = message.content
-      .filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join("\n");
-    messages.push({
-      role: "tool",
-      tool_call_id: message.toolCallId,
-      name: message.toolName,
-      content: text,
-    });
-  }
-  return messages;
-}
-
-function openAIUserContent(content: Context["messages"][number] extends infer _T ? any : never): unknown {
-  if (typeof content === "string") return content;
-  // Text-only messages have one canonical wire representation. Some compatible
-  // tool-history adapters otherwise lose the text in a content-parts array.
-  if(content.every((part:{type:string})=>part.type==='text'))return content.map((part:{text:string})=>part.text).join('\n');
-  return content.map((part: { type: string; text?: string; data?: string; mimeType?: string }) => (
-    part.type === "image"
-      ? { type: "image_url", image_url: { url: `data:${part.mimeType};base64,${part.data}` } }
-      : { type: "text", text: part.text ?? "" }
-  ));
-}
-
-function populateAssistantMessage(output: AssistantMessage, json: Record<string, any>): void {
+async function populateAssistantMessage(output: AssistantMessage, json: Record<string, any>): Promise<void> {
   const choice = Array.isArray(json.choices) ? json.choices[0] : undefined;
   const message = choice?.message ?? {};
   const finishReason = String(choice?.finish_reason ?? "stop");
@@ -413,7 +383,7 @@ function populateAssistantMessage(output: AssistantMessage, json: Record<string,
   // Never execute a tool from a response the upstream marked as truncated.
   if (finishReason === "length" && Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
     discardedToolOutputs.add(output);
-    recordExecutionEvidence("model-tool-output-discarded", {responseId:json.id,reason:finishReason,toolCount:message.tool_calls.length});
+    await recordExecutionEvidenceAsync("model-tool-output-discarded", {responseId:json.id,reason:finishReason,toolCount:message.tool_calls.length});
   }
   for (const item of finishReason !== "length" && Array.isArray(message.tool_calls) ? message.tool_calls : []) {
     if (!item?.function?.name) continue;

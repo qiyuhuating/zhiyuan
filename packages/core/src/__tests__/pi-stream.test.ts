@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Context, Model } from "@mariozechner/pi-ai";
+import type { Context, Model } from "@earendil-works/pi-ai";
 import { Type } from "@sinclair/typebox";
 import { guardedPiNonStreaming } from "../agent/pi-stream.js";
 import { createLLMClient } from "../llm/provider.js";
@@ -50,6 +50,48 @@ function finishResponse(status: 'answered' | 'delivered' | 'needs_input' | 'bloc
     id:'finish-response',type:'function',function:{name:'finish_turn',arguments:JSON.stringify({status,message})},
   }]}}]}));
 }
+
+describe("chat request and episode failure boundaries",()=>{
+  it("closes the transcript request when the episode cannot start",async()=>{
+    const root=await mkdtemp(join(tmpdir(),"inkos-request-start-fault-"));
+    const sessionId="start-fault";
+    const {CreativeEpisodeStore}=await import("../harness/episode-store.js");
+    const fault=new Error("fixture episode startup failure");
+    const start=vi.spyOn(CreativeEpisodeStore.prototype,"startAsync").mockRejectedValueOnce(fault);
+    const config={projectRoot:root,sessionId,bookId:null,workId:null,profileId:"workspace-default",
+      sessionKind:"chat" as const,language:"en",model,apiKey:"fixture",stream:false,pipeline:{} as never};
+    fetchWithProxyMock.mockImplementation(async()=>finishResponse("answered","Recovered."));
+    try{
+      await expect(runAgentSession(config,"Do not lose this error.")).rejects.toBe(fault);
+      const events=await readTranscriptEvents(root,sessionId);
+      const started=events.find(e=>e.type==="request_started")!;
+      expect(events.filter(e=>e.type==="request_failed")).toMatchObject([{requestId:started.requestId,error:fault.message}]);
+      expect(events.some(e=>e.type==="request_committed")).toBe(false);
+      expect((await runAgentSession(config,"Start another request.")).responseText).toBe("Recovered.");
+    }finally{start.mockRestore();evictAgentCache(sessionId);await rm(root,{recursive:true,force:true});}
+  });
+
+  it("does not turn a committed response into a failure if audit finalization fails",async()=>{
+    const root=await mkdtemp(join(tmpdir(),"inkos-request-finish-fault-"));
+    const sessionId="finish-fault";
+    const {CreativeEpisodeStore}=await import("../harness/episode-store.js");
+    const finish=vi.spyOn(CreativeEpisodeStore.prototype,"finishWithEventAsync").mockRejectedValueOnce(new Error("fixture audit finish failure"));
+    const warning=vi.spyOn(process,"emitWarning").mockImplementation(()=>{});
+    fetchWithProxyMock.mockImplementation(async()=>finishResponse("answered","Durable answer."));
+    try{
+      const result=await runAgentSession({projectRoot:root,sessionId,bookId:null,workId:null,profileId:"workspace-default",
+        sessionKind:"chat",language:"en",model,apiKey:"fixture",stream:false,pipeline:{} as never},"Return a durable answer.");
+      expect(result.responseText).toBe("Durable answer.");
+      const events=await readTranscriptEvents(root,sessionId);
+      const committed=events.filter(e=>e.type==="request_committed");
+      expect(committed).toHaveLength(1);
+      expect(events.filter(e=>e.type==="request_failed")).toEqual([]);
+      expect(result.auditWarning).toEqual({code:"EPISODE_FINALIZATION_UNCONFIRMED",episodeId:"episode-"+committed[0]!.requestId});
+      expect(finish).toHaveBeenCalledTimes(1);
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining("fixture audit finish failure"));
+    }finally{warning.mockRestore();finish.mockRestore();evictAgentCache(sessionId);await rm(root,{recursive:true,force:true});}
+  });
+});
 
 describe("guardedPiNonStreaming", () => {
   it("stores large successful read results outside the active Agent transcript and pages exact archived bytes", async () => {
@@ -102,7 +144,7 @@ describe("guardedPiNonStreaming", () => {
     const sessionId="live-archive";
     const config={projectRoot:root,sessionId,bookId:null,workId:null,profileId:"workspace-default",
       sessionKind:"chat" as const,language:"en",model,apiKey:"fixture",stream:false,pipeline:{} as never};
-    const delivered:import("@mariozechner/pi-agent-core").AgentMessage[]=[];
+    const delivered:import("@earendil-works/pi-agent-core").AgentMessage[]=[];
     let calls=0,archiveId="",pageHash="";
     const response=(name:string,args:unknown,id:string)=>new Response(JSON.stringify({choices:[{
       finish_reason:"tool_calls",message:{tool_calls:[{id,type:"function",function:{name,arguments:JSON.stringify(args)}}]},
@@ -144,7 +186,7 @@ describe("guardedPiNonStreaming", () => {
       expect(result.errorMessage).toBeUndefined();
       expect(result.responseText).toBe("Completed reads.");
       expect(calls).toBe(4);
-      const read=(messages:readonly import("@mariozechner/pi-agent-core").AgentMessage[],id:string)=>{
+      const read=(messages:readonly import("@earendil-works/pi-agent-core").AgentMessage[],id:string)=>{
         const message=messages.find(item=>item.role==="toolResult"&&item.toolCallId===id);
         if(message?.role!=="toolResult"||message.content[0]?.type!=="text")throw Error("Missing observation "+id);
         return JSON.parse(message.content[0].text);
@@ -154,7 +196,7 @@ describe("guardedPiNonStreaming", () => {
       expect(read(result.messages,"first-read").preview).toBeUndefined();
       expect(read(result.messages,"first-page").archivedPage.contentHash).toBe(pageHash);
       const events=await readTranscriptEvents(root,sessionId);
-      const originals=events.filter(event=>event.type==="message").map(event=>event.message as import("@mariozechner/pi-agent-core").AgentMessage);
+      const originals=events.filter(event=>event.type==="message").map(event=>event.message as import("@earendil-works/pi-agent-core").AgentMessage);
       expect(read(originals,"first-read")).toEqual(read(delivered,"first-read"));
       expect(read(originals,"first-page")).toEqual(read(delivered,"first-page"));
       fetchWithProxyMock.mockImplementation(async()=>finishResponse("answered","Continued."));
@@ -169,7 +211,7 @@ describe("guardedPiNonStreaming", () => {
   it("pages medium read observations and releases only persisted old payloads", async () => {
     const root=await mkdtemp(join(tmpdir(),"inkos-medium-window-"));
     const sessionId="medium-window";
-    const delivered:import("@mariozechner/pi-agent-core").AgentMessage[]=[];
+    const delivered:import("@earendil-works/pi-agent-core").AgentMessage[]=[];
     let calls=0, archiveId="", exactText="";
     const response=(name:string,args:unknown,id:string)=>new Response(JSON.stringify({choices:[{
       finish_reason:"tool_calls",message:{tool_calls:[{id,type:"function",function:{name,arguments:JSON.stringify(args)}}]},
@@ -210,7 +252,7 @@ describe("guardedPiNonStreaming", () => {
       expect(result.errorMessage).toBeUndefined();
       expect(result.responseText).toBe("Medium evidence recovered.");
       expect(calls).toBe(4);
-      const message=(records:readonly import("@mariozechner/pi-agent-core").AgentMessage[],id:string)=>{
+      const message=(records:readonly import("@earendil-works/pi-agent-core").AgentMessage[],id:string)=>{
         const value=records.find(m=>m.role==="toolResult"&&m.toolCallId===id);
         if(value?.role!=="toolResult"||value.content[0]?.type!=="text")throw Error("Missing result "+id);
         return value;
@@ -220,7 +262,7 @@ describe("guardedPiNonStreaming", () => {
       expect(JSON.stringify(retired.content)).not.toContain("MEDIUM-END");
       expect(JSON.stringify(retired).length).toBeLessThan(JSON.stringify(original).length/2);
       const events=await readTranscriptEvents(root,sessionId);
-      const raw=events.filter(event=>event.type==="message").map(event=>event.message as import("@mariozechner/pi-agent-core").AgentMessage);
+      const raw=events.filter(event=>event.type==="message").map(event=>event.message as import("@earendil-works/pi-agent-core").AgentMessage);
       expect(message(raw,"medium-one").content).toEqual(original.content);
       const {adaptRestoredAgentMessagesForModel}=await import("../interaction/session-transcript-restore.js");
       expect(adaptRestoredAgentMessagesForModel([retired],{},true)).toEqual(adaptRestoredAgentMessagesForModel([original],{},true));
@@ -1056,4 +1098,31 @@ describe("guardedPiNonStreaming", () => {
     const continuation = JSON.parse(fetchWithProxyMock.mock.calls[1]![1].body);
     expect(continuation.messages.find((message: {role: string}) => message.role === "assistant").reasoning_content).toBe("Provider planning state");
   });
+});
+
+it("encodes the exact OpenAI request bytes including Unicode and certified messages",async()=>{
+  const {encodeOpenAIChatRequest,toOpenAIChatMessages}=await import("../agent/openai-chat-wire.js");
+  const {AuditMessageProjection}=await import("../harness/audit-message-projection.js");
+  const projection=new AuditMessageProjection();
+  const user=projection.adopt({role:"user" as const,content:"\u4e2d\u6587\ud83d\ude00\ud800\n\\\"",timestamp:0});
+  const context:Context={systemPrompt:"system",messages:[user,{role:"user",content:[{type:"text",text:"\u6d4b\u8bd5"}],timestamp:1}]};
+  const fields={model:"fixture",messages:[],stream:false,temperature:0,omitted:undefined};
+  const expected=Buffer.from(JSON.stringify({...fields,messages:toOpenAIChatMessages(context)}));
+  expect(encodeOpenAIChatRequest(fields,context)).toEqual(expected);
+  expect(encodeOpenAIChatRequest(fields,context)).toEqual(expected);
+});
+
+it("memoizes detached tool declarations without hiding executable schema changes",async()=>{
+  const {getToolStateChanges}=await import("@earendil-works/pi-ai");
+  const {AuditMessageProjection}=await import("../harness/audit-message-projection.js");
+  const declaration={name:"read",description:"Read",parameters:Type.Object({path:Type.String()})};
+  const detached=JSON.parse(JSON.stringify(declaration)) as typeof declaration;
+  Object.defineProperty(detached,Symbol.for("zhiyuan.immutableToolDeclaration"),{value:true});
+  const certified=new AuditMessageProjection().adopt(detached);
+  expect(getToolStateChanges([certified],[declaration])).toEqual({toolsAdded:[],toolsRemoved:[]});
+  const changed={...declaration,parameters:Type.Object({path:Type.String({minLength:2})})};
+  const changes=getToolStateChanges([certified],[changed]);
+  expect(changes.toolsRemoved).toEqual([{name:"read"}]);
+  expect(changes.toolsAdded).toHaveLength(1);
+  expect(changes.toolsAdded[0]!.parameters).toEqual(JSON.parse(JSON.stringify(changed.parameters)));
 });

@@ -65,14 +65,14 @@ export class GoalRuntime {
     try {
       this.validate(plan,node);
       const work = plan.workId ? await loadWorkManifest(this.runtime.projectRoot,plan.workId) : null;
-      handle = this.runtime.startEpisode({profileId:plan.profileId,work,episodeId,mode:"goal",authorRequest:plan.goal});
+      handle = await this.runtime.startEpisodeAsync({profileId:plan.profileId,work,episodeId,mode:"goal",authorRequest:plan.goal});
       const result = await this.runtime.executeAction({
         handle,capabilityId:node.capabilityId,actionId:node.actionId,parameters:node.parameters,
         source:"explicit",confirmed:true,signal:taskSignal,expectedInputs:node.inputs,
       });
       const event = this.completedAction(claim);
       this.store.recordReceipt(id,node.id,attemptId,event.receipt);
-      this.runtime.finishEpisode(handle,"completed");
+      await this.runtime.finishEpisodeAsync(handle,"completed");
       handle = undefined;
       taskSignal.throwIfAborted();
       if (node.risk==="read") await assertGoalInputVersions(this.runtime.projectRoot,node.inputs);
@@ -80,10 +80,32 @@ export class GoalRuntime {
       taskSignal.throwIfAborted();
       this.store.commit(id,node.id,attemptId,evidence);
     } catch (error) {
-      if (handle) this.runtime.finishEpisode(handle,taskSignal.aborted?"cancelled":"failed");
-      this.store.pause(id,node.id,attemptId,error instanceof Error?error.message:String(error));
+      try {
+        if (handle) await this.runtime.finishEpisodeAsync(handle,taskSignal.aborted?"cancelled":"failed");
+      } finally {
+        this.store.pause(id,node.id,attemptId,error instanceof Error?error.message:String(error));
+      }
     }
     return this.store.require(id);
+  }
+
+  /** Refill each lane as it becomes free. The shared project admission queue
+   * controls actual tool concurrency, including foreground and background work. */
+  async run(id: string, verify: GoalVerifier, signal: AbortSignal, concurrency = 2): Promise<GoalSnapshot> {
+    const lanes = Math.min(4,Math.max(1,concurrency));
+    const worker = async () => {
+      let snapshot = this.store.require(id);
+      while (snapshot.status==="approved" && !signal.aborted) {
+        const before = snapshot.tasks.filter(task=>task.status==="committed").length;
+        snapshot = await this.runNext(id,verify,signal,lanes);
+        if (snapshot.tasks.filter(task=>task.status==="committed").length===before) break;
+      }
+    };
+    const settled = await Promise.allSettled(Array.from({length:lanes},worker));
+    const failure = settled.find(result=>result.status==="rejected" && (!signal.aborted || result.reason!==signal.reason));
+    if (failure?.status==="rejected") throw failure.reason;
+    const snapshot = this.store.require(id);
+    return signal.aborted && snapshot.status==="approved" ? this.store.requestPause(id) : snapshot;
   }
 
   private completedAction(input: Pick<GoalClaim,"episodeId"|"node">) {
@@ -107,17 +129,33 @@ export class GoalRuntime {
     const episode = this.runtime.episodes.getEpisode(task.episodeId);
     if (episode?.status==="running") return goalError("Task episode is still running.");
     const completed = this.runtime.episodes.listEvents(task.episodeId,"action-completed");
-    if (node.risk==="read" && !task.receipt && completed.length===0) {
-      // No mutation can be replayed by this path. The persisted attempt budget remains intact.
-      return this.store.resetInterruptedRead(id,nodeId,task.attemptId);
+    if (!task.receipt && completed.length===0) {
+      // Only reads within their original budget may be replayed.
+      if (node.risk==="read" && task.attempts<node.maxAttempts && snapshot.deadline!==null && snapshot.deadline>Date.now()) {
+        return this.store.resetInterruptedRead(id,nodeId,task.attemptId);
+      }
+      // Dead-owner attempts without a receipt must remain explicitly unresolved.
+      if (task.status!=="paused") this.store.pause(id,nodeId,task.attemptId,"No authoritative receipt; abandon or reconcile the attempt without replay.");
+      return this.store.require(id);
     }
     const {result,receipt} = this.completedAction({episodeId:task.episodeId,node});
     if (!task.receipt) this.store.recordReceipt(id,nodeId,task.attemptId,receipt);
     else if (task.receipt.actionExecutionId!==receipt.actionExecutionId) return goalError("Stored and authoritative receipts disagree.");
-    if (node.risk==="read") await assertGoalInputVersions(this.runtime.projectRoot,node.inputs);
-    const evidence = await verify({plan:snapshot.plan,node,result,signal});
-    signal?.throwIfAborted();
-    this.store.commit(id,nodeId,task.attemptId,evidence);
+    // Receipt reconciliation is permitted after the original execution deadline,
+    // but receives a fresh bounded verification budget and never reruns the action.
+    const timeout = AbortSignal.timeout(node.timeoutMs);
+    const recoverySignal = signal ? AbortSignal.any([signal,timeout]) : timeout;
+    try {
+      if (node.risk==="read") await assertGoalInputVersions(this.runtime.projectRoot,node.inputs);
+      recoverySignal.throwIfAborted();
+      const evidence = await verify({plan:snapshot.plan,node,result,signal:recoverySignal});
+      recoverySignal.throwIfAborted();
+      this.store.commit(id,nodeId,task.attemptId,evidence);
+    } catch (error) {
+      const current=this.store.require(id).tasks.find(item=>item.id===nodeId);
+      if (current?.status==="verifying") this.store.pause(id,nodeId,task.attemptId,error instanceof Error?error.message:String(error));
+      throw error;
+    }
     return this.store.require(id);
   }
 }

@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { TranscriptEventSchema, type TranscriptEvent } from "./session-transcript-schema.js";
 import type { SessionKind, TranscriptRole } from "./session-transcript-schema.js";
-import { streamTranscriptEntries, transcriptFileIdentity } from "./transcript-reader.js";
+import { streamTranscriptEntries, transcriptEndsWithLineFeed, transcriptFileIdentity } from "./transcript-reader.js";
 import { loadTranscriptIndex, saveTranscriptIndex, sequenceIndexSchema, transcriptIndexPath } from "./transcript-index.js";
 
 const SESSIONS_DIR = ".inkos/sessions";
@@ -63,7 +63,7 @@ interface TranscriptSequence {
   readonly hasSessionCreated: boolean;
 }
 
-const sequenceCache = new Map<string, { fingerprint: string; state: TranscriptSequence; generation: string }>();
+const sequenceCache = new Map<string, { fingerprint: string; state: TranscriptSequence; generation: string; lineTerminated: boolean }>();
 const MAX_SEQUENCE_CACHE = 128;
 
 
@@ -78,9 +78,9 @@ function advanceSequence(state: TranscriptSequence, events: readonly TranscriptE
   return { nextSeq, lastCommittedSeq, hasSessionCreated };
 }
 
-function retainSequence(path: string, fingerprint: string, state: TranscriptSequence, generation: string): void {
+function retainSequence(path: string, fingerprint: string, state: TranscriptSequence, generation: string, lineTerminated=true): void {
   sequenceCache.delete(path);
-  sequenceCache.set(path, { fingerprint, state, generation });
+  sequenceCache.set(path, { fingerprint, state, generation, lineTerminated });
   if (sequenceCache.size > MAX_SEQUENCE_CACHE) sequenceCache.delete(sequenceCache.keys().next().value!);
 }
 
@@ -89,8 +89,8 @@ async function loadSequence(projectRoot: string, sessionId: string, includeEvent
   const before = await transcriptFileIdentity(path);
   const cached = sequenceCache.get(path);
   if (!includeEvents && before && cached?.fingerprint === before.fingerprint) {
-    retainSequence(path, before.fingerprint, cached.state, cached.generation);
-    return { path, identity: before, state: cached.state, generation: cached.generation, events: [] as TranscriptEvent[] };
+    retainSequence(path, before.fingerprint, cached.state, cached.generation, cached.lineTerminated);
+    return { path, identity: before, state: cached.state, generation: cached.generation, lineTerminated:cached.lineTerminated, events: [] as TranscriptEvent[] };
   }
   const generation = before && cached?.fingerprint === before.fingerprint ? cached.generation : randomUUID();
   sequenceCache.delete(path);
@@ -101,12 +101,15 @@ async function loadSequence(projectRoot: string, sessionId: string, includeEvent
     if (index?.fingerprint === before.fingerprint) state = index.state;
     else for await (const entry of streamTranscriptEntries(path,0,Number(before.size))) state = advanceSequence(state,[entry.event]);
   }
+  const lineTerminated=before
+    ? (cached?.fingerprint===before.fingerprint?cached.lineTerminated:await transcriptEndsWithLineFeed(path,before.size))
+    : true;
   const after = await transcriptFileIdentity(path);
   // Cache only a stable read. An external replacement must be revalidated.
   if (before?.fingerprint !== after?.fingerprint) throw new Error("Transcript changed during read; retry the operation.");
   const identity = after;
-  if (identity) retainSequence(path, identity.fingerprint, state, generation);
-  return { path, identity, state, generation, events };
+  if (identity) retainSequence(path, identity.fingerprint, state, generation, lineTerminated);
+  return { path, identity, state, generation, lineTerminated, events };
 }
 
 export async function readTranscriptSequence(projectRoot: string, sessionId: string): Promise<TranscriptSequence> {
@@ -173,16 +176,20 @@ async function appendQueued(
     const built = await buildEvents({ ...loaded.state, events: loaded.events });
     result = built.map(event => TranscriptEventSchema.parse(event));
     if (!result.length) return;
-    const payload = result.map(event => JSON.stringify(event)).join("\n") + "\n";
-    await mkdir(sessionsDir(projectRoot), { recursive: true });
+    // Encode once. Existing transcripts already establish the parent directory.
+    // A concurrent removal/replacement must fail validation, not recreate it.
+    // A valid imported/legacy final JSON object need not end in a line
+    // feed. Keep its bytes and separate the next record explicitly.
+    const payload = Buffer.from((loaded.lineTerminated?"":"\n")+result.map(event=>JSON.stringify(event)).join("\n")+"\n");
+    if (!loaded.identity) await mkdir(sessionsDir(projectRoot), { recursive: true });
     const before = await transcriptFileIdentity(key);
     sequenceCache.delete(key);
     if (before?.fingerprint !== loaded.identity?.fingerprint) throw new Error("Transcript changed before append; retry the operation.");
-    await appendFile(key, payload, "utf-8");
+    await appendFile(key, payload);
     const after = await transcriptFileIdentity(key);
     if (after && before?.fingerprint === loaded.identity?.fingerprint
       && (!before || before.file === after.file)
-      && after.size === (before?.size ?? 0n) + BigInt(Buffer.byteLength(payload))) {
+      && after.size === (before?.size ?? 0n) + BigInt(payload.byteLength)) {
       const state = advanceSequence(loaded.state, result);
       retainSequence(key, after.fingerprint, state, loaded.generation);
       if (result.some(event=>event.type === "request_committed" || event.type === "request_failed" || event.type === "session_metadata_updated")) {

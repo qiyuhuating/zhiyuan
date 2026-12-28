@@ -1,7 +1,7 @@
 import { access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Type } from '@sinclair/typebox';
-import type { AgentTool } from '@mariozechner/pi-agent-core';
+import type { AgentTool } from '@earendil-works/pi-agent-core';
 
 const Parameters=Type.Object({});
 export function createInspectPlayStateTool(root:string,worldId:string):AgentTool<typeof Parameters>{
