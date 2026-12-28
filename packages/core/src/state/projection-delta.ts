@@ -1,4 +1,4 @@
-import { estimateTextTokens } from "../llm/provider.js";
+import { estimateTextTokens } from "../llm/context-budget.js";
 import { splitSourceLines } from "../utils/source-text.js";
 
 export interface ProjectionEdit {

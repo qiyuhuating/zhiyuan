@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { ToolResultArchive } from "../agent/tool-result-archive.js";
-import type { AgentToolResult } from "@mariozechner/pi-agent-core";
+import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 
 describe("session tool result archive", () => {
   it("offloads exact large observations and details with UTF-8 pages and session isolation", async () => {
@@ -45,13 +45,20 @@ describe("session tool result archive", () => {
       const directory=join(root,".inkos","tool-results",scope);
       expect(JSON.parse(await readFile(join(directory,ref.id+".json"),"utf8"))).toEqual(original);
       expect(await archive.restoreResult(ref.id)).toEqual(original);
+      expect(await archive.project(original)).toEqual(projected);
+      const receiptArchive=new ToolResultArchive(root,"host-receipt");
+      expect(await receiptArchive.project(original,false,true)).toEqual(projected);
+      expect(await receiptArchive.restoreResult(ref.id)).toEqual(original);
+      const receiptDir=join(root,".inkos","tool-results",createHash("sha256").update("host-receipt").digest("hex"));
+      expect(await readFile(join(receiptDir,ref.id+".json"))).toEqual(Buffer.from(JSON.stringify(original)));
       await expect(archive.read(ref.id,1)).rejects.toThrow("verified page boundary");
       const pagePath=join(directory,ref.id+".txt");
       const textBytes=await readFile(pagePath);
       const changed=Buffer.from(textBytes);changed[1]=changed[1]!^1;
       await writeFile(pagePath,changed);
       await expect(archive.read(ref.id,0)).rejects.toThrow("page integrity mismatch");
-      await writeFile(pagePath,textBytes);
+      expect(await archive.project(original)).toEqual(projected);
+      expect(await readFile(pagePath)).toEqual(textBytes);
       const manifestPath=join(directory,ref.id+".manifest");
       const manifest=await readFile(manifestPath);
       const changedManifest=Buffer.from(manifest);changedManifest[0]=changedManifest[0]!^1;
@@ -76,4 +83,26 @@ describe("session tool result archive", () => {
       await expect(archive.read(ref.id,0)).rejects.toMatchObject({code:"ENOENT"});
     }finally{await rm(root,{recursive:true,force:true});}
   });
+});
+
+it("keeps the host receipt byte boundary exact for escaped delimiters and Unicode",async()=>{
+  const {archiveExcerpt}=await import("../agent/archived-observation.js");
+  const text=('\\",],"details":\u4e2d\ud83d\ude00\ud800\uFEFF\n').repeat(4000);
+  expect(archiveExcerpt(text)).toBe(Array.from(text).slice(0,512).join(""));
+  const root=await mkdtemp(join(tmpdir(),"zhiyuan-receipt-bytes-"));
+  try{
+    const generic=new ToolResultArchive(root,"generic");
+    const owned=new ToolResultArchive(root,"owned");
+    const original:AgentToolResult<unknown>={content:[{type:"text",text}],details:undefined};
+    const expected=await generic.project(original);
+    const actual=await owned.project(original,false,true);
+    expect(actual).toEqual(expected);
+    expect(await owned.project(original,false,true)).toEqual(actual);
+    const id=(actual.details as {archivedResult:{id:string}}).archivedResult.id;
+    expect(await owned.restoreResult(id)).toEqual(JSON.parse(JSON.stringify(original)));
+    const directory=join(root,".inkos","tool-results",createHash("sha256").update("owned").digest("hex"));
+    await writeFile(join(directory,id+".txt"),"damaged");
+    expect(await owned.project(original,false,true)).toEqual(actual);
+    expect(await readFile(join(directory,id+".txt"))).toEqual(Buffer.from(text,"utf8"));
+  }finally{await rm(root,{recursive:true,force:true});}
 });

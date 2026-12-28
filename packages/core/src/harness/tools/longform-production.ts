@@ -1,5 +1,5 @@
-import { Type, type Static } from "@mariozechner/pi-ai";
-import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@mariozechner/pi-agent-core";
+import { Type, type Static } from "@sinclair/typebox";
+import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { PipelineRunner } from "../../pipeline/runner.js";
 import type { ActionPayload } from "../../interaction/action-envelope.js";
 import type { ReviseMode } from "../../agents/reviser.js";

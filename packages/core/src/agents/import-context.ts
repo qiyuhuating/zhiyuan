@@ -3,7 +3,7 @@ import { runWorkerAgent } from "../agent/worker-agent.js";
 import { prepareWorkerMessages } from "./base.js";
 import type { ActivatedSkillGuidance } from "../agent/skill-tool.js";
 import { loadAvailableAgentSkills, mergeActivatedSkillGuidance } from "../skills/index.js";
-import { estimateTextTokens } from "../llm/provider.js";
+import { estimateTextTokens } from "../llm/context-budget.js";
 import { semanticInputBudget, splitTextByEstimatedTokens } from "../llm/semantic-input.js";
 
 export interface ImportedChapterSource {

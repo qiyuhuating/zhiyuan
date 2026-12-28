@@ -1,4 +1,4 @@
-import { estimateTextTokens } from "./provider.js";
+import { estimateTextTokens } from "./context-budget.js";
 import { splitTextByEstimatedTokens } from "./semantic-input.js";
 
 export interface SemanticReductionOptions {
@@ -28,7 +28,7 @@ export async function reduceSemanticText(options: SemanticReductionOptions): Pro
     for (const chunk of chunks) {
       signal?.throwIfAborted();
       const summary = (await compile(chunk, intermediateBudget)).trim();
-      if (!summary) throw new Error("Context reduction returned an empty segment.");
+      if (!summary) throw Object.assign(new Error("Context reduction returned an empty segment."),{code:"CONTEXT_EMPTY_RESULT"});
       summaries.push(summary);
     }
     const reduced = summaries.join("\n\n");
@@ -39,7 +39,7 @@ export async function reduceSemanticText(options: SemanticReductionOptions): Pro
   }
   signal?.throwIfAborted();
   const final = (await compile(text, outputBudget)).trim();
-  if (!final) throw new Error("Context reduction returned empty content.");
+  if (!final) throw Object.assign(new Error("Context reduction returned empty content."),{code:"CONTEXT_EMPTY_RESULT"});
   if (estimateTextTokens(final) > outputBudget) {
     throw Object.assign(new Error("Context reduction exceeded its output budget."), {code:"CONTEXT_OUTPUT_OVER_BUDGET"});
   }

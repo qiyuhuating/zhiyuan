@@ -1,0 +1,95 @@
+diff --git a/dist/agent-loop.js b/dist/agent-loop.js
+index cf5c4200c557dc8aac150c0903e21f64e24ccea1..18f394c9cf3a3bfb2cc133adc34670d3de244fe8 100644
+--- a/dist/agent-loop.js
++++ b/dist/agent-loop.js
+@@ -233,7 +233,10 @@ function declareToolChanges(context, pendingMessages) {
+     const baseline = pending
+         ? pendingMessages.map((message, index) => index === systemIndex ? withToolChanges(pending, NO_CHANGES) : message)
+         : pendingMessages;
+-    const changes = getToolStateChanges(getCurrentTools([...context.messages, ...baseline]), (context.tools ?? []).map(toToolDeclaration));
++    // Ordinary user/assistant messages do not change the declared tool set.
++    // getToolStateChanges already canonicalizes any additions it returns.
++    const declared = getCurrentTools(systemIndex < 0 ? context.messages : [...context.messages, ...baseline]);
++    const changes = getToolStateChanges(declared, context.tools ?? []);
+     const unchanged = changes.toolsAdded.length === 0 && changes.toolsRemoved.length === 0;
+     if (pending) {
+         // Keep the caller's message object when it already declares no tool changes.
+@@ -566,7 +569,13 @@ export async function runToolCall(toolCall, options) {
+     return finalizeExecutedToolCall(context, assistantMessage, preparation, executed, options, signal);
+ }
+ async function executePreparedToolCall(prepared, signal, onUpdate) {
+-    const updateEvents = [];
++    const pendingUpdates = new Set();
++    let failed = false;
++    let updateError;
++    const flushUpdates = async () => {
++        await Promise.allSettled(pendingUpdates);
++        if (failed) throw updateError;
++    };
+     let acceptingUpdates = true;
+     const startedAt = performance.now();
+     const elapsed = () => Math.round(performance.now() - startedAt);
+@@ -574,17 +583,22 @@ async function executePreparedToolCall(prepared, signal, onUpdate) {
+         const result = await prepared.tool.execute(prepared.toolCall.id, prepared.args, signal, (partialResult) => {
+             if (!acceptingUpdates)
+                 return;
+-            updateEvents.push(Promise.resolve(onUpdate(partialResult)));
++            const pending = Promise.resolve(onUpdate(partialResult));
++            pendingUpdates.add(pending);
++            void pending.then(() => pendingUpdates.delete(pending), error => {
++                pendingUpdates.delete(pending);
++                if (!failed) { failed = true; updateError = error; }
++            });
+         });
+         const durationMs = elapsed();
+         acceptingUpdates = false;
+-        await Promise.all(updateEvents);
++        await flushUpdates();
+         return { result, isError: result.isError === true, durationMs };
+     }
+     catch (error) {
+         const durationMs = elapsed();
+         acceptingUpdates = false;
+-        await Promise.all(updateEvents);
++        await flushUpdates();
+         return {
+             result: createErrorToolResult(error instanceof Error ? error.message : String(error)),
+             isError: true,
+diff --git a/dist/agent.js b/dist/agent.js
+index e34d91afe7aa539ffff9f886352b02f23a1a51ea..300f1d4141f1631bdbf2cec1ad1972327d428f0c 100644
+--- a/dist/agent.js
++++ b/dist/agent.js
+@@ -289,7 +289,7 @@ export class Agent {
+     }
+     async runPromptMessages(messages, options = {}) {
+         await this.runWithLifecycle(async (signal) => {
+-            await runAgentLoop(messages, this.createContextSnapshot(), this.createLoopConfig(options), (event) => this.processEvents(event), signal, this.streamFunction);
++            await runAgentLoop(messages, this.createContextSnapshot(false), this.createLoopConfig(options), (event) => this.processEvents(event), signal, this.streamFunction);
+         });
+     }
+     async runContinuation() {
+@@ -297,9 +297,9 @@ export class Agent {
+             await runAgentLoopContinue(this.createContextSnapshot(), this.createLoopConfig(), (event) => this.processEvents(event), signal, this.streamFunction);
+         });
+     }
+-    createContextSnapshot() {
++    createContextSnapshot(copyMessages = true) {
+         return {
+-            messages: this._state.messages.slice(),
++            messages: copyMessages ? this._state.messages.slice() : this._state.messages,
+             tools: this._state.tools.slice(),
+         };
+     }
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index 755596931fb25f42b9921af432a39e2bbd9dabb6..d2c5d775c5ea1f7a31915766b0e8c3a29c7c4615 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -409,7 +409,7 @@ export type AgentToolUpdateCallback<T = any> = (partialResult: AgentToolResult<T
+  * The arguments type of a tool with parameter schema `TParameters`: pi-schema's `Static<TParameters>` (the builders'
+  * type, TypeBox's for the common TypeBox kinds, else `unknown`), and `any` for `AgentTool<any>`.
+  */
+-export type AgentToolParams<TParameters> = IsAny<TParameters> extends true ? any : Static<TParameters>;
++export type AgentToolParams<TParameters> = IsAny<TParameters> extends true ? any : TParameters extends { static: infer T } ? T : Static<TParameters>;
+ type IsAny<T> = boolean extends (T extends never ? true : false) ? true : false;
+ /**
+  * Tool definition used by the agent runtime. `parameters` is any JSON Schema object; see {@link AgentToolParams} for

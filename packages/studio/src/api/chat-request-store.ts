@@ -1,7 +1,13 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { StudioChatRequestSnapshot } from "../shared/session-request.js";
+import { isUnconfirmedActionFailure, type StudioChatRequestSnapshot } from "../shared/session-request.js";
+
+export function settledChatStatus(aborted:boolean,error:StudioChatRequestSnapshot["error"]):"completed"|"failed"|"cancelled"{
+  // A late abort cannot turn a successful response into a cancellation.
+  // An unconfirmed side effect is not evidence of cancellation either.
+  return !error?"completed":aborted&&!isUnconfirmedActionFailure(error.code)?"cancelled":"failed";
+}
 
 /** Studio transport state, separate from the transcript's model/tool history. */
 export class ChatRequestStore {

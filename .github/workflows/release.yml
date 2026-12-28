@@ -47,33 +47,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
 
-      - name: Smoke test — CLI help and version
-        run: |
-          node packages/cli/dist/index.js --help
-          node packages/cli/dist/index.js --version
-
-      - name: Smoke test — core import
-        run: node -e "import('./packages/core/dist/index.js').then(m => { if (!m.PipelineRunner) throw new Error('missing PipelineRunner'); console.log('core import OK') })"
-
-      - name: Smoke test — verify no workspace:* in tarballs
-        run: |
-          set -euo pipefail
-          for pkg in packages/core packages/cli packages/studio; do
-            echo "--- Checking $pkg ---"
-            cd "$pkg"
-            PACKDIR=$(mktemp -d)
-            npm pack --pack-destination "$PACKDIR" 2>/dev/null
-            TGZ=$(ls "$PACKDIR"/*.tgz)
-            PACKED_PKG=$(tar -xOf "$TGZ" package/package.json)
-            if echo "$PACKED_PKG" | grep -q '"workspace:'; then
-              echo "FAIL: $pkg tarball still contains workspace: protocol"
-              echo "$PACKED_PKG" | grep 'workspace:'
-              exit 1
-            fi
-            echo "OK: $pkg tarball is clean"
-            rm -rf "$PACKDIR"
-            cd - >/dev/null
-          done
+      - run: npm run verify:consumer
 
   publish-canary:
     runs-on: ubuntu-latest

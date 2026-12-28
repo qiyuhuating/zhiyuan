@@ -1,4 +1,4 @@
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { z } from "zod";
 import { digestConversationMessages } from "../harness/agent-context.js";
 import type { ConversationCheckpoint } from "../harness/conversation-checkpoint.js";

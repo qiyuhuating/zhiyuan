@@ -121,3 +121,23 @@ it("prioritizes ready tasks, isolates writes, and requires fresh approval for dy
     expect(store.claimNext(original.id,Date.now(),2)?.node.id).toBe("new");
   }finally{store.close();}
 });
+
+
+it("allows explicit abandonment of exhausted attempts without erasing receipts or permitting replay",()=>{
+  const store=new GoalStore(":memory:");
+  try {
+    store.create(plan([{...node("a"),maxAttempts:1},node("b",["a"])]));
+    store.approve("goal-1");
+    const claim=store.claimNext("goal-1")!;
+    store.recordReceipt("goal-1","a",claim.attemptId,{episodeId:claim.episodeId,actionExecutionId:"action-1",summary:"Retained",artifacts:[]});
+    store.pause("goal-1","a",claim.attemptId,"Verification failed");
+    expect(()=>store.cancel("goal-1")).toThrow(/acknowledgement/);
+    store.cancel("goal-1",true);
+    const snapshot=store.require("goal-1");
+    expect(snapshot.status).toBe("cancelled");
+    expect(snapshot.tasks[0]).toMatchObject({status:"cancelled",attempts:1,receipt:{summary:"Retained"},evidence:"Verification failed"});
+    expect(snapshot.tasks[1]?.status).toBe("cancelled");
+    expect(store.claimNext("goal-1")).toBeUndefined();
+    expect(()=>store.commit("goal-1","a",claim.attemptId,"late verification")).toThrow();
+  } finally {store.close();}
+});

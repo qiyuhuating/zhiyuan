@@ -1,7 +1,7 @@
 import { BaseAgent } from "./base.js";
 import type { FanficMode } from "../models/book.js";
 import { FanficCanonToolSchema } from "./fanfic-canon-tool.js";
-import { estimateTextTokens } from "../llm/provider.js";
+import { estimateTextTokens } from "../llm/context-budget.js";
 import { semanticInputBudget, splitTextByEstimatedTokens } from "../llm/semantic-input.js";
 
 export interface FanficCanonOutput {

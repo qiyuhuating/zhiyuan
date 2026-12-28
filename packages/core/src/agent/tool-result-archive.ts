@@ -1,9 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
-import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
+import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { actionResultFacts } from "../harness/action-observation.js";
+import { archiveExcerpt } from "./archived-observation.js";
 import { z } from "zod";
 
 const ARCHIVE_THRESHOLD = 32 * 1024;
@@ -19,21 +20,35 @@ type Manifest=z.infer<typeof manifestSchema>;
 type Reference={id:string;bytes:number;contentHash:string};
 
 function sha256(data: string | Buffer): string {
-  return createHash("sha256").update(data).digest("hex");
+  return hash("sha256",data);
 }
 
-async function publish(path: string, data: string): Promise<void> {
+async function publish(path: string, data: string | Buffer): Promise<void> {
   const temporary = path + "." + randomUUID() + ".tmp";
   try {
     await writeFile(temporary, data, {encoding:"utf8",flag:"wx"});
     await rename(temporary, path);
-  } finally {
+  } catch(error) {
     await rm(temporary, { force: true });
+    throw error;
   }
 }
 
-function buildManifest(text:string, full:string, contentHash:string):Manifest {
-  const bytes=Buffer.from(text,"utf8");
+const RECEIPT_PREFIX='{"content":';
+const DETAILS_BOUNDARY='],"details":';
+
+// The host creates {content:[{type:"text",text}],details}, in that order.
+// JSON escapes quotes inside text; the first unescaped boundary therefore
+// marks the exact content array. External receipts retain generic JSON semantics.
+function receiptContentHash(json:string,result:AgentToolResult<unknown>):string{
+  const boundary=json.indexOf(DETAILS_BOUNDARY,RECEIPT_PREFIX.length);
+  const end=boundary===-1?json.length-1:boundary+1;
+  return json.startsWith(RECEIPT_PREFIX)&&json.charCodeAt(end-1)===0x5d
+    ?sha256(json.slice(RECEIPT_PREFIX.length,end))
+    :sha256(JSON.stringify(result.content));
+}
+
+function buildManifest(bytes:Buffer, resultHash:string, contentHash:string):Manifest {
   const pages:Manifest["pages"]=[];
   for(let offset=0;offset<bytes.length;){
     let end=Math.min(offset+PAGE_BYTES,bytes.length);
@@ -41,7 +56,7 @@ function buildManifest(text:string, full:string, contentHash:string):Manifest {
     pages.push({offset,length:end-offset,hash:sha256(bytes.subarray(offset,end))});
     offset=end;
   }
-  return {version:1,resultHash:sha256(full),contentHash,bytes:bytes.length,pages};
+  return {version:1,resultHash,contentHash,bytes:bytes.length,pages};
 }
 
 function boundedFacts(details:unknown) {
@@ -52,7 +67,7 @@ function boundedFacts(details:unknown) {
 export class ToolResultArchive {
   private readonly directory: string;
   // Cache only file identities, never archived text, manifests or results.
-  private readonly published = new Map<string,string>();
+  private readonly published = new Map<string,{id:string;identity:string;contentHash:string;textHash:string;ownedReceipt:boolean}>();
 
   constructor(projectRoot: string, sessionId: string) {
     this.directory = join(projectRoot, ".inkos", "tool-results", sha256(sessionId));
@@ -66,36 +81,49 @@ export class ToolResultArchive {
   /** Stage exact evidence before exposing a reference. Medium-sized reads
    * keep their original first-use content; older window messages can then
    * retire it without a semantic summary or another source read. */
-  async project(result: AgentToolResult<unknown>, window=false): Promise<AgentToolResult<unknown>> {
+  async project(result: AgentToolResult<unknown>, window=false, ownedReceipt=false): Promise<AgentToolResult<unknown>> {
     if (result.content.length !== 1 || result.content[0]?.type !== "text") return result;
     const text = result.content[0].text;
     const bytes = Buffer.byteLength(text);
     if (bytes <= (window?WINDOW_THRESHOLD:ARCHIVE_THRESHOLD)) return result;
     const details = result.details as Record<string, unknown> | undefined;
-    const full = JSON.stringify(result);
-    const contentHash = sha256(JSON.stringify(result.content));
-    const manifest=buildManifest(text,full,contentHash);
-    const encoded=JSON.stringify(manifest);
-    // Oversized observations remain intact rather than publish an incomplete index.
-    if(Buffer.byteLength(encoded)>MAX_MANIFEST_BYTES)return result;
-    const id=sha256(encoded);
-    const previous=this.published.get(id);
-    if(!previous||previous!==await this.fileIdentity(id)){
+    const full=JSON.stringify(result);
+    const resultHash=sha256(full);
+
+    // A matching result and content digest identifies the same canonical page index.
+    // Check all three file identities before reusing it; never cache source bodies.
+    const previous=this.published.get(resultHash);
+    // A host receipt's exact complete JSON covers its text and content.
+    // External receipts may use custom JSON hooks; retain independent checks.
+    const contentHash=ownedReceipt
+      ? (previous?.ownedReceipt?previous.contentHash:receiptContentHash(full,result))
+      : sha256(JSON.stringify(result.content));
+    const textHash=ownedReceipt?contentHash:sha256(text);
+    let id:string;
+    if(previous&&previous.ownedReceipt===ownedReceipt&&previous.contentHash===contentHash&&previous.textHash===textHash&&previous.identity===await this.fileIdentity(previous.id)){
+      id=previous.id;
+    }else{
+      const textBytes=Buffer.from(text,"utf8");
+      const manifest=buildManifest(textBytes,resultHash,contentHash);
+      const encoded=JSON.stringify(manifest);
+      // Oversized observations remain intact rather than publish an incomplete index.
+      if(Buffer.byteLength(encoded)>MAX_MANIFEST_BYTES)return result;
+      id=sha256(encoded);
       await mkdir(this.directory, { recursive: true });
-      await publish(join(this.directory, id + ".json"), full);
-      await publish(join(this.directory, id + ".txt"), text);
+      // The two data files are independent. Wait for both before publishing
+      // the authenticated manifest, including on failure.
+      const writes=await Promise.allSettled([publish(join(this.directory,id+".json"),full),publish(join(this.directory,id+".txt"),textBytes)]);
+      for(const write of writes)if(write.status==="rejected")throw write.reason;
       // Publish the authenticated page index last. Its digest is the address.
       await publish(join(this.directory,id+".manifest"),encoded);
       const identity=await this.fileIdentity(id);
-      if(identity)this.published.set(id,identity);
+      if(identity)this.published.set(resultHash,{id,identity,contentHash,textHash,ownedReceipt});
       if(this.published.size>128)this.published.delete(this.published.keys().next().value!);
     }
     const reference:Reference={id,bytes,contentHash};
     const facts=boundedFacts(details);
     if(bytes<=ARCHIVE_THRESHOLD){
-      let end=0,count=0;
-      for(const scalar of text){if(count++===512)break;end+=scalar.length;}
-      return {...result,details:{...details,windowArchive:{...reference,facts,excerpt:text.slice(0,end)}}};
+      return {...result,details:{...details,windowArchive:{...reference,facts,excerpt:archiveExcerpt(text)}}};
     }
     const preview = await this.read(id, 0);
     const archivedResult = {...reference,nextOffset:preview.nextOffset};

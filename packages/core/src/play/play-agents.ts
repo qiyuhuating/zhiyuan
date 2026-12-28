@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Type, type Static } from "@mariozechner/pi-ai";
+import { Type, type Static } from "@sinclair/typebox";
 import { BaseAgent, type AgentContext } from "../agents/base.js";
 import {
   PlayActionIntentSchema,

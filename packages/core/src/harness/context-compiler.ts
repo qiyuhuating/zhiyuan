@@ -1,4 +1,4 @@
-import { estimateTextTokens } from "../llm/provider.js";
+import { estimateTextTokens } from "../llm/context-budget.js";
 import type { WorkManifest, WorkProfile } from "./contracts.js";
 
 export type ContextProtection = "protected" | "compressible";
@@ -62,6 +62,8 @@ export interface CompiledContextTrace {
   readonly compressibleSourceIds: ReadonlyArray<string>;
   readonly compiledSourceIds: ReadonlyArray<string>;
   readonly compressionTriggered: boolean;
+  readonly omittedSourceIds: ReadonlyArray<string>;
+  readonly degradation?: "selection";
 }
 
 export interface CompiledContext {
@@ -125,6 +127,7 @@ export async function compileContext(input: {
   const budgetBytes = contextByteBudget(input.budgetTokens, input.budgetBytes);
   if (input.request.signal?.aborted) throw input.request.signal.reason;
   const loaded = await Promise.all(input.recipe.sourceIds.map((id) => input.sources.require(id).load(input.request)));
+  input.request.signal?.throwIfAborted();
   const fragments = dedupeFragments(loaded.flat());
   const protectedFragments = sortFragments(fragments.filter((fragment) => fragment.protection === "protected"));
   const compressibleFragments = sortFragments(fragments.filter((fragment) => fragment.protection === "compressible"));
@@ -138,14 +141,14 @@ export async function compileContext(input: {
     }
     return result;
   };
-  const estimate = (items: ReadonlyArray<ContextFragment>) => items.reduce((total, fragment) => total + measure(fragment).tokens, 0);
+  const estimate = (items: ReadonlyArray<ContextFragment>) => items.reduce((total, fragment) => total + measure(fragment).tokens, Math.max(0, items.length - 1));
   const bytes = (items: ReadonlyArray<ContextFragment>) => items.reduce((total, fragment) => total + measure(fragment).bytes, Math.max(0, items.length - 1) * 2);
   const protectedBytes = bytes(protectedFragments);
   const allFragments = [...protectedFragments, ...compressibleFragments];
   const totalBytes = bytes(allFragments);
   const protectedTokens = estimate(protectedFragments);
   const compressibleTokens = estimate(compressibleFragments);
-  const totalTokens = protectedTokens + compressibleTokens;
+  const totalTokens = estimate(allFragments);
   if (protectedTokens > input.budgetTokens) {
     throw new ProtectedContextOverflowError(protectedTokens, input.budgetTokens);
   }
@@ -166,57 +169,81 @@ export async function compileContext(input: {
       compressionTriggered: false,
     });
   }
-  if (!input.compiler) {
-    if (totalBytes > budgetBytes) throw new ContextByteOverflowError(totalBytes, budgetBytes);
-    throw new ContextCompilationRequiredError(totalTokens, input.budgetTokens);
-  }
-  const availableTokens = input.budgetTokens - protectedTokens;
-  const availableBytes = budgetBytes - protectedBytes - (protectedFragments.length ? 2 : 0);
-  if (availableBytes <= 0) throw new ContextByteOverflowError(totalBytes, budgetBytes);
-  const compiled = await input.compiler({
-    recipeId: input.recipe.id,
-    intent: input.request.intent,
-    maxTokens: availableTokens,
-    maxBytes: availableBytes,
-    fragments: compressibleFragments,
-    signal: input.request.signal,
-  });
-  const content = compiled.content.trim();
-  if (!content) throw new Error("Semantic context compiler returned empty content");
-  const knownIds = new Set(compressibleFragments.map((fragment) => fragment.id));
-  const sourceIds = [...new Set(compiled.sourceIds)];
-  if (sourceIds.some((id) => !knownIds.has(id))) {
-    throw new Error("Semantic context compiler returned an unknown source id");
-  }
-  const compiledFragment: ContextFragment = {
-    id: `compiled-${input.recipe.id}`,
-    source: `compiled:${input.recipe.id}`,
-    content,
-    protection: "compressible",
-    priority: 0,
-    pointer: sourceIds.join(", "),
-  };
-  const finalFragments = [...protectedFragments, compiledFragment];
-  const finalTokens = estimate(finalFragments);
-  if (finalTokens > input.budgetTokens) {
-    throw new Error(`Compiled context still exceeds budget: ${finalTokens}/${input.budgetTokens} tokens`);
-  }
-  const finalBytes = bytes(finalFragments);
-  if (finalBytes > budgetBytes) throw new ContextByteOverflowError(finalBytes, budgetBytes);
-  return buildResult({
-    budgetBytes, finalBytes,
+  const finish = (finalFragments: ContextFragment[], compiledSourceIds: string[], omittedSourceIds: string[], degradation?: "selection") => buildResult({
     recipeId: input.recipe.id,
     budgetTokens: input.budgetTokens,
+    budgetBytes,
     protectedFragments,
     compressibleFragments,
     protectedTokens,
     compressibleTokens,
     finalFragments,
-    finalTokens,
+    finalTokens: estimate(finalFragments),
+    finalBytes: bytes(finalFragments),
     render: fragment => measure(fragment).markdown,
-    compiledSourceIds: sourceIds,
+    compiledSourceIds,
+    omittedSourceIds,
+    degradation,
     compressionTriggered: true,
   });
+  const availableTokens = input.budgetTokens - protectedTokens - (protectedFragments.length ? 1 : 0);
+  const availableBytes = budgetBytes - protectedBytes - (protectedFragments.length ? 2 : 0);
+  if (input.compiler && availableTokens > 0 && availableBytes > 0) {
+    const knownIds = new Set(compressibleFragments.map(fragment => fragment.id));
+    let maxTokens = availableTokens, maxBytes = availableBytes;
+    for (let attempt = 0; attempt < 2 && maxTokens > 0 && maxBytes > 0; attempt++) {
+      let compiled: SemanticContextCompileResult;
+      try {
+        compiled = await input.compiler({
+          recipeId: input.recipe.id, intent: input.request.intent, maxTokens, maxBytes,
+          fragments: compressibleFragments, signal: input.request.signal,
+        });
+      } catch (error) {
+        input.request.signal?.throwIfAborted();
+        const code = (error as {code?: string}|null)?.code;
+        if (code === "CONTEXT_OUTPUT_OVER_BUDGET" || code === "CONTEXT_EMPTY_RESULT" ||
+            code === "CONTEXT_REDUCTION_LIMIT" || code === "CONTEXT_REDUCTION_NO_PROGRESS") break;
+        throw error;
+      }
+      input.request.signal?.throwIfAborted();
+      const sourceIds = [...new Set(compiled.sourceIds)];
+      if (sourceIds.some(id => !knownIds.has(id))) {
+        throw new Error("Semantic context compiler returned an unknown source id");
+      }
+      const content = compiled.content.trim();
+      if (!content || !sourceIds.length) break;
+      const fragment: ContextFragment = {
+        id: `compiled-${input.recipe.id}`, source: `compiled:${input.recipe.id}`,
+        content, protection: "compressible", priority: 0, pointer: sourceIds.join(", "),
+      };
+      const final = [...protectedFragments, fragment];
+      if (estimate(final) <= input.budgetTokens && bytes(final) <= budgetBytes) {
+        const covered = new Set(sourceIds);
+        return finish(final, sourceIds, compressibleFragments.filter(f => !covered.has(f.id)).map(f => f.id));
+      }
+      // Retry once with room for the actual source attribution and rendering overhead.
+      maxTokens = Math.min(Math.floor(maxTokens / 2), availableTokens - (measure(fragment).tokens - estimateTextTokens(content)));
+      maxBytes = Math.min(Math.floor(maxBytes / 2), availableBytes - (measure(fragment).bytes - Buffer.byteLength(content)));
+    }
+  }
+  // Select complete optional fragments in deterministic priority/relevance order.
+  // Never cut protected content or manufacture a semantic summary.
+  const selected = [...protectedFragments];
+  const omitted: string[] = [];
+  let usedTokens = protectedTokens, usedBytes = protectedBytes;
+  for (const fragment of compressibleFragments) {
+    const size = measure(fragment);
+    const nextBytes = usedBytes + size.bytes + (selected.length ? 2 : 0);
+    const nextTokens = usedTokens + size.tokens + (selected.length ? 1 : 0);
+    if (nextTokens > input.budgetTokens || nextBytes > budgetBytes) {
+      omitted.push(fragment.id);
+      continue;
+    }
+    selected.push(fragment);
+    usedTokens = nextTokens;
+    usedBytes = nextBytes;
+  }
+  return finish(selected, [], omitted, "selection");
 }
 
 function buildResult(input: {
@@ -233,6 +260,8 @@ function buildResult(input: {
   readonly render: (fragment: ContextFragment) => string;
   readonly compiledSourceIds: ReadonlyArray<string>;
   readonly compressionTriggered: boolean;
+  readonly omittedSourceIds?: ReadonlyArray<string>;
+  readonly degradation?: "selection";
 }): CompiledContext {
   return {
     markdown: input.finalFragments.map(input.render).join("\n\n"),
@@ -249,6 +278,8 @@ function buildResult(input: {
       compressibleSourceIds: input.compressibleFragments.map((fragment) => fragment.id),
       compiledSourceIds: input.compiledSourceIds,
       compressionTriggered: input.compressionTriggered,
+      omittedSourceIds: input.omittedSourceIds ?? [],
+      ...(input.degradation ? { degradation: input.degradation } : {}),
     },
   };
 }

@@ -3,10 +3,17 @@ import { once } from "node:events";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, describe } from "vitest";
 import { readTranscriptEvents, evictAgentCache, createWorkManifest, saveWorkManifest, loadWorkManifest, syncWorkSourceArtifacts, createInitialWorkManifestWrite, commitAtomicFileSet } from "@actalk/inkos-core";
 import { createStudioServer } from "../api/server.js";
-import { ChatRequestStore } from "../api/chat-request-store.js";
+import { ChatRequestStore, settledChatStatus } from "../api/chat-request-store.js";
+
+it("keeps a completed response or ambiguous effect authoritative after a late stop",()=>{
+  expect(settledChatStatus(true,undefined)).toBe("completed");
+  expect(settledChatStatus(true,{code:"ACTION_EFFECT_UNCONFIRMED",message:"check the Work"})).toBe("failed");
+  expect(settledChatStatus(true,{code:"CHAT_REQUEST_FAILED",message:"stopped"})).toBe("cancelled");
+});
 
 it("retains a failed submission across server recreation and exposes an interrupted request without replaying it", async () => {
   const root = await mkdtemp(join(tmpdir(), "inkos-chat-recovery-"));
@@ -92,14 +99,30 @@ describe('agent-completion.flow', () => {
       const post = (body: unknown) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const { session } = await (await app.request("/api/v1/sessions", post({ sessionKind: "chat" }))).json();
       sessionId = session.sessionId;
-      const first = await app.request("/api/v1/agent", post({ sessionId: session.sessionId, instruction: "Explain a scene.", model: "fixture-model", service: "custom:fixture" }));
-      expect(first.status).toBe(200);
-      expect(await first.json()).toMatchObject({ completionStatus: "answered", response: outcomes[0].message });
-      const second = await app.request("/api/v1/agent", post({ sessionId: session.sessionId, instruction: "Use the missing source.", model: "fixture-model", service: "custom:fixture" }));
+      const firstRequest={sessionId:session.sessionId,instruction:"Explain a scene.",clientRequestId:"lost-http-reply",
+        model:"fixture-model",service:"custom:fixture"};
+      const first = await app.request("/api/v1/agent", post(firstRequest));
+      expect(first.status,await first.clone().text()).toBe(200);
+      expect(await first.json()).toMatchObject({completionStatus:"answered",response:outcomes[0].message,
+        session:{sessionId:session.sessionId}});
+      const savedTitle=await(await app.request(`/api/v1/sessions/${session.sessionId}`)).json();
+      expect(savedTitle.session.title).toBe("Explain a scene.");
+      // Simulate a client that did not receive this response, even across a server restart.
+      const recreated=createStudioServer({} as never,root);
+      const duplicate=await recreated.request("/api/v1/agent",post(firstRequest));
+      expect(duplicate.status).toBe(409);
+      expect(await duplicate.json()).toMatchObject({error:{code:"CHAT_REQUEST_REPLAYED"},chatRequest:{requestId:"lost-http-reply",status:"completed"}});
+      expect(calls).toBe(1);
+      expect((await readTranscriptEvents(root,session.sessionId)).filter(e=>e.type==="request_started")).toHaveLength(1);
+      const second = await recreated.request("/api/v1/agent", post({ sessionId: session.sessionId, instruction: "Use the missing source.", clientRequestId:"second", model: "fixture-model", service: "custom:fixture" }));
       expect(second.status).toBe(422);
       expect(await second.json()).toMatchObject({ completionStatus: "blocked", error: { code: "AGENT_TASK_INCOMPLETE" } });
-      const detail = await (await app.request(`/api/v1/sessions/${session.sessionId}`)).json();
-      expect(detail.chatRequest).toMatchObject({ status: "failed", completionStatus: "blocked", error: { code: "AGENT_TASK_INCOMPLETE" }, retry: { text: "Use the missing source." } });
+      const again=createStudioServer({} as never,root);
+      const olderReplay=await again.request("/api/v1/agent",post(firstRequest));
+      expect(olderReplay.status).toBe(409);
+      expect(await olderReplay.json()).toMatchObject({error:{code:"CHAT_REQUEST_REPLAYED"}});
+      const detail = await (await recreated.request(`/api/v1/sessions/${session.sessionId}`)).json();
+      expect(detail.chatRequest).toMatchObject({ requestId:"second",status: "failed", completionStatus: "blocked", error: { code: "AGENT_TASK_INCOMPLETE" }, retry: { text: "Use the missing source." } });
       expect(detail.session.messages.filter((m: { role: string }) => m.role === "assistant").map((m: { content: string }) => m.content)).toEqual(outcomes.map(x => x.message));
       expect(calls).toBe(2);
     } finally {
@@ -112,7 +135,7 @@ describe('agent-completion.flow', () => {
 
 describe('retry-revision-baseline.flow', () => {
   it('keeps the original revision across a failed write, server recreation and native retry, while a new request gets a new baseline',async()=>{
-   const root=await mkdtemp(join(tmpdir(),'inkos-retry-baseline-'));let phase:'first'|'retry'|'fresh'='first',mainCalls=0,artifactId='',initialRevision='';const reviews:any[]=[];
+   const root=await mkdtemp(join(tmpdir(),'inkos-retry-baseline-'));let phase:'first'|'retry'|'fresh'|'unconfirmed'='first',mainCalls=0,artifactId='',initialRevision='',uncertainRevision='';const reviews:any[]=[];
    let sessionId:string|undefined;
    const upstream=createServer(async(req,res)=>{
     const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -126,6 +149,9 @@ describe('retry-revision-baseline.flow', () => {
      else{res.writeHead(401,{'Content-Type':'application/json'});res.end(JSON.stringify({error:{message:'Fixture transport failure after persisted edit.'}}));}return;
     }
     if(phase==='retry'&&mainCalls++===0){send('workspace__review_work_artifact',{artifactId,instruction:'Review the current revision against the original request.'});return;}
+    if(phase==='unconfirmed'&&mainCalls++===0){
+     send('workspace__replace_work_artifact',{path:'source/script.md',content:'The curtain rises.\n\nThe gallery is silent.\n',expectedRevisionId:uncertainRevision});return;
+    }
     send('finish_turn',{status:'blocked',message:'A protected passage still needs restoration.'});
    });upstream.listen(0,'127.0.0.1');await once(upstream,'listening');
    try{
@@ -150,6 +176,27 @@ describe('retry-revision-baseline.flow', () => {
     const retained=await(await restarted.request(`/api/v1/sessions/${session.sessionId}`)).json();expect(retained.chatRequest.requestId).toBe('second-request');expect(retained.chatRequest.baselineWork.artifacts[0].currentRevisionId).toBe(initialRevision);
     phase='fresh';await restarted.request('/api/v1/agent',post({...request,instruction:'Review this current draft.',clientRequestId:'fresh-request'}));
     const fresh=await(await restarted.request(`/api/v1/sessions/${session.sessionId}`)).json();expect(fresh.chatRequest.baselineWork.artifacts[0].currentRevisionId).toBe(afterWrite.artifacts[0]!.currentRevisionId);
+    // Work changed, but the audit receipt is rejected. Neither the live nor
+    // recovered Studio session should offer an automatic retry.
+    phase="unconfirmed";mainCalls=0;uncertainRevision=afterWrite.artifacts[0]!.currentRevisionId!;
+    const ledger=new DatabaseSync(join(root,".inkos","harness.sqlite"));
+    try{
+      ledger.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON creative_episode_events WHEN NEW.type='action-completed' BEGIN SELECT RAISE(ABORT,'fixture rejected action receipt'); END;");
+      const ambiguous=await restarted.request("/api/v1/agent",post({...request,instruction:"Update the script.",clientRequestId:"uncertain-action"}));
+      const details=await ambiguous.json();
+      expect(ambiguous.status,JSON.stringify(details)).toBe(409);
+      expect(details.error.code).toBe("ACTION_EFFECT_UNCONFIRMED");
+      expect(mainCalls).toBe(1);
+      expect((await loadWorkManifest(root,"gallery")).artifacts[0]!.currentRevisionId).not.toBe(uncertainRevision);
+      const reopened=createStudioServer({} as never,root);
+      const persisted=await(await reopened.request(`/api/v1/sessions/${session.sessionId}`)).json();
+      expect(persisted.chatRequest).toMatchObject({requestId:"uncertain-action",status:"failed",error:{code:"ACTION_EFFECT_UNCONFIRMED"}});
+      expect(persisted.chatRequest.retry).toBeUndefined();
+      const retryUncertain=await reopened.request("/api/v1/agent",post({...request,instruction:"Update the script.",clientRequestId:"unsafe-retry",retryOfRequestId:"uncertain-action"}));
+      expect(retryUncertain.status).toBe(409);
+      expect((await retryUncertain.json()).error.code).toBe("CHAT_RETRY_CONFLICT");
+      expect(mainCalls).toBe(1);
+    }finally{ledger.close();}
    }finally{if(sessionId)evictAgentCache(sessionId);upstream.closeAllConnections();await new Promise<void>(resolve=>upstream.close(()=>resolve()));await rm(root,{recursive:true,force:true});}
   },20000);
 });
